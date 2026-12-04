@@ -11,6 +11,7 @@ import {
     lodash,
 } from './lib.js';
 
+import { needsWordContinuation, replyWordTarget } from './scripts/elephant/chat/word-continuation.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initRossMods } from './scripts/RossAscends-mods.js';
 import { userStatsHandler, statMesProcess, initStats } from './scripts/stats.js';
 import {
@@ -5440,7 +5441,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
             if (isStreamFinished) {
                 await streamingProcessor.onFinishStreaming(streamingProcessor.messageId, getMessage);
                 streamingProcessor = null;
-                triggerAutoContinue(messageChunk, isImpersonate);
+                triggerAutoContinue(messageChunk, isImpersonate, originalType);
                 return Object.defineProperties(new String(getMessage), {
                     'messageChunk': { value: messageChunk },
                     'fromStream': { value: true },
@@ -5576,7 +5577,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         streamingProcessor = null;
 
         if (type !== 'quiet') {
-            triggerAutoContinue(messageChunk, isImpersonate);
+            triggerAutoContinue(messageChunk, isImpersonate, originalType);
         }
 
         // Don't break the API chain that expects a single string in return
@@ -5781,9 +5782,19 @@ export function shouldAutoContinue(messageChunk, isImpersonate) {
  * @param {string} messageChunk Current message chunk
  * @param {boolean} isImpersonate Is the user impersonation
  */
-export function triggerAutoContinue(messageChunk, isImpersonate) {
+export function triggerAutoContinue(messageChunk, isImpersonate, type) {
     if (selected_group) {
         console.debug('Auto-continue is disabled for group chat');
+        return;
+    }
+
+    const wordTarget = main_api === 'openai' ? replyWordTarget(oai_settings.continue_min_words) : 0;
+    if (wordTarget) {
+        if (isImpersonate || is_send_press || abortController?.signal.aborted || String($('#send_textarea').val())) return;
+        const lastUser = chat.findLast(message => message.is_user && !message.is_system);
+        if (needsWordContinuation(chat.at(-1), messageChunk, type, wordTarget, lastUser?.mes)) {
+            $('#option_continue').trigger('click');
+        }
         return;
     }
 

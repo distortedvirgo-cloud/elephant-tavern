@@ -60,6 +60,7 @@ import EventSourceStream from './sse-stream.js';
  * @typedef {Object} ExtractedData
  * @property {string} content - Extracted content.
  * @property {string} reasoning - Extracted reasoning.
+ * @property {string} [finishReason] - Provider's reason for ending the completion.
  */
 
 /**
@@ -136,6 +137,7 @@ export class TextCompletionService {
 
             return {
                 content: extractMessageFromData(json, this.TYPE),
+                finishReason: json.choices?.[0]?.finish_reason,
                 reasoning: extractReasoningFromData(json, {
                     mainApi: this.TYPE,
                     textGenType: data.api_type,
@@ -480,6 +482,7 @@ export class ChatCompletionService {
 
             const result = {
                 content: extractMessageFromData(json, this.TYPE),
+                finishReason: json.choices?.[0]?.finish_reason,
                 reasoning: extractReasoningFromData(json, {
                     mainApi: this.TYPE,
                     textGenType: data.chat_completion_source,

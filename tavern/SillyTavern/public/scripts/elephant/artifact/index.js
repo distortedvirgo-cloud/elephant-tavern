@@ -6,7 +6,7 @@ import {
 import { createArtifactInteraction } from './interaction.js';
 import { displayItem, requestItemTranslation } from './translation.js';
 
-const SURPRISE = 'Offer a substantially different artifact that still belongs in this story. Surprise the player.';
+const SURPRISE = 'Choose a different item the player can directly use right now, if one exists.';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 let dialog;
@@ -161,9 +161,10 @@ function render(state = getArtifactState()) {
     const busy = state.status === 'generating';
     const status = element('p', 'ea-status');
     status.setAttribute('role', 'status');
-    if (busy) status.textContent = item || replacing ? 'Готовится новый предмет…' : 'Артефакт обретает форму…';
+    if (busy) status.textContent = item || replacing ? 'Готовится новый предмет…' : 'Проверяю доступные предметы…';
     else if (!state.helperAvailable) status.textContent = 'Для создания артефакта подключите служебную модель в «Сцена и арт».';
     else if (state.error) status.textContent = state.error;
+    else if (state.status === 'unavailable') status.textContent = 'Сейчас в сцене нет подходящего предмета в прямом доступе.';
     if (status.textContent) panel.append(status);
 
     const actions = element('div', 'ea-actions');
@@ -185,7 +186,7 @@ function render(state = getArtifactState()) {
         actions.append(button('current', 'К текущему предмету'));
     } else {
         const create = state.error || state.status === 'error'
-            ? button('retry', 'Повторить', 'ea-primary') : button('create', 'Создать', 'ea-primary');
+            ? button('retry', 'Повторить', 'ea-primary') : button('create', 'Проверить сцену', 'ea-primary');
         create.disabled = busy;
         actions.append(create);
     }
@@ -193,7 +194,7 @@ function render(state = getArtifactState()) {
     let input;
     if ((item || replacing) && revising) {
         const form = element('form', 'ea-change');
-        const label = element('label', '', replacing ? 'Опишите новый предмет и его назначение' : 'Каким должен быть артефакт?');
+        const label = element('label', '', replacing ? 'Какой доступный предмет выбрать?' : 'Какой предмет искать в сцене?');
         label.htmlFor = 'ea-revision';
         input = element('textarea', 'ea-revision');
         input.id = 'ea-revision';
@@ -205,7 +206,7 @@ function render(state = getArtifactState()) {
         const submit = button('revise', 'Предложить вариант');
         submit.type = 'submit';
         submit.disabled = !state.canAccept || !state.helperAvailable;
-        const surprise = button('surprise', 'Удиви меня');
+        const surprise = button('surprise', 'Другой доступный');
         surprise.disabled = busy;
         const choices = element('div', 'ea-actions');
         choices.append(submit);

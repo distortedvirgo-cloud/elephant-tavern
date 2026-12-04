@@ -23,6 +23,29 @@ jobs:
           java-version: '21'
           cache: gradle
 
+      - name: Load release signing key
+        if: github.event_name != 'pull_request'
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.SIGNING_CERT_SHA256 || 'b1eb5efba165d4d3f6a3f3bd3dbb76b03536f061556096df8a7d37b501b64c17' }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" ]]; then
+            echo "::error::Set SIGNING_KEYSTORE_B64 and SIGNING_PASSWORD in GitHub Actions secrets before building a release APK."
+            exit 1
+          fi
+          umask 077
+          keystore="$RUNNER_TEMP/elephant-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
+          digest=$(keytool -exportcert -keystore "$keystore" -alias elephant -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f1)
+          if [[ -n "$EXPECTED_CERT" && "$digest" != "${EXPECTED_CERT,,}" ]]; then
+            echo "::error::The signing key does not match SIGNING_CERT_SHA256."
+            exit 1
+          fi
+          echo "certificate=$digest" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -49,25 +72,29 @@ jobs:
           echo "ET_VERSION_NAME=$NAME" >> "$GITHUB_ENV"
           echo "ET_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
-      - name: Signing key
+      - name: Build APK and verify signature
+        shell: bash
         env:
-          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "ET_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-            echo "ET_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "Signing with the release key"
-          else
-            echo "::warning::SIGNING_KEYSTORE_B64 / SIGNING_PASSWORD secrets are not set — this APK uses a throwaway debug key and will not install over other builds."
-          fi
-
-      - name: Build
+          ET_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.SIGNING_PASSWORD || '' }}
+          SIGNING_CERT: ${{ steps.signing.outputs.certificate }}
+          APK_VERSION: ${{ steps.v.outputs.name }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --console=plain
-          cp app/build/outputs/apk/release/app-release.apk "elephant-tavern-${{ steps.v.outputs.name }}.apk"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            ./gradlew assembleDebug --console=plain
+            cp app/build/outputs/apk/debug/app-debug.apk "elephant-tavern-${APK_VERSION}-debug.apk"
+          else
+            export ET_KEYSTORE="$RUNNER_TEMP/elephant-release.jks"
+            ./gradlew assembleRelease --console=plain
+            apk=app/build/outputs/apk/release/app-release.apk
+            signature=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")
+            digest=$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $2 }' <<< "$signature")
+            if [[ -z "$SIGNING_CERT" || "$digest" != "$SIGNING_CERT" ]]; then
+              echo "::error::The APK was not signed with the configured release key."
+              exit 1
+            fi
+            cp "$apk" "elephant-tavern-${APK_VERSION}.apk"
+          fi
           ls -lh *.apk
 
       - uses: actions/upload-artifact@v4

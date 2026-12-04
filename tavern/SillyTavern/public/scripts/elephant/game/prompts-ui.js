@@ -6,6 +6,7 @@
  * templates ("Изменить через ИИ"). Edits are global (extension settings), not per chat.
  */
 import * as P from './prompts.js';
+import { MAX_OUTPUT } from '../ooc/proposal.js';
 
 const $ = (...a) => globalThis.jQuery(...a);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -132,8 +133,8 @@ ${catalog}
 </templates>
 
 Reply with ONE line of JSON: {"changes":[{"id":"template id from the list","what":"exactly what to change in this template, in English; if the player gave exact text to insert, say where it goes and that it is inserted verbatim"}],"reply_ru":"одно-два предложения игроку по-русски: что именно будет изменено; если просьба не про поведение игры или её нельзя выполнить правкой промптов — объясни почему и оставь changes пустым"}
-Pick only the templates that really need to change (usually one to three). Use only ids from the list. narrator_extra is the place for new standing rules for the storyteller that fit nowhere else. Keep "what" short: never copy the player's text into it, the editor will see the request itself. Answer at once with the JSON line: no reasoning, no preamble, no code fences.`, 2500, { json: true });
-    const j = parseJson(pick) || salvage(pick);
+Pick only the templates that really need to change (usually one to three). Use only ids from the list. narrator_extra is the place for new standing rules for the storyteller that fit nowhere else. Keep "what" short: never copy the player's text into it, the editor will see the request itself. Answer at once with the JSON line: no reasoning, no preamble, no code fences.`, 6000, { json: true, requireComplete: true });
+    const j = parseJson(pick);
     const wanted = (Array.isArray(j?.changes) ? j.changes : []).filter(c => pool.some(([id]) => id === c?.id) && String(c?.what || '').trim()).slice(0, 4);
     const out = { reply: String(j?.reply_ru || '').slice(0, 400) || (j ? '' : 'Модель ответила не по формату — попробуй ещё раз или поправь промпт вручную.'), changes: [] };
     for (const c of wanted) {
@@ -160,7 +161,7 @@ Rules: change only what the request needs and keep everything else word for word
 
 <template>
 ${cur}
-</template>`, Math.min(4000, Math.round((cur.length + ask.length) / 2.2) + 1500));
+</template>`, Math.min(MAX_OUTPUT, Math.max(4096, Math.ceil((cur.length + ask.length) / 2.2) + 1500)), { requireComplete: true });
         const clean = stripThink(text).replace(/^```[a-z]*\n?|\n?```$/g, '').replace(/^<template>\n?|\n?<\/template>$/g, '').trim();
         if (clean && clean !== cur.trim()) out.changes.push({ id: c.id, what: String(c.what), before: cur, after: clean });
     }
@@ -169,14 +170,6 @@ ${cur}
 
 /** Reasoning models sometimes put their thinking in the answer. */
 const stripThink = (text) => String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').trim();
-
-/** A JSON answer cut off mid-way: take whatever complete {"id","what"} pairs it has. */
-function salvage(text) {
-    const s = stripThink(text);
-    const changes = [...s.matchAll(/"id"\s*:\s*"([\w-]+)"\s*,\s*"what"\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map(m => ({ id: m[1], what: m[2].replace(/\\"/g, '"') }));
-    const r = s.match(/"reply_ru"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-    return changes.length || r ? { changes, reply_ru: r ? r[1] : '' } : null;
-}
 
 function parseJson(text) {
     const m = stripThink(text).match(/\{[\s\S]*\}/);
@@ -281,4 +274,4 @@ export function openPrompts(deps) {
 }
 
 /* tests only */
-export const _test = { aiEdit: (...a) => aiEdit(...a), salvage, setDeps: (d) => { D = d; } };
+export const _test = { aiEdit: (...a) => aiEdit(...a), setDeps: (d) => { D = d; } };

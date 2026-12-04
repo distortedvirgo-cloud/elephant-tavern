@@ -48,6 +48,7 @@ const DEFAULTS = {
         size: 'auto',
         style: 'csr',       // csr | bold | flat | vivid | glossy | glossy_plump | glossy_soft | western | comic | semireal | anime | art | custom
         artist: '',         // optional "@artist" for a specific look
+        useAvatarReference: true,
         hires: true,        // 1.5K output: sharper details and anatomy
         stylePrefix: 'masterpiece, best quality',
         negative: NEGATIVE_V2,
@@ -79,6 +80,7 @@ export function S() {
     if (!s.images.csrMigrated) { if (['bold', 'glossy'].includes(s.images.style) && !s.images.artist) s.images.style = 'csr'; s.images.csrMigrated = true; s.images.boldMigrated = true; }
     if (!s.images.boldMigrated) { if (s.images.style === 'glossy' && !s.images.artist) s.images.style = 'bold'; s.images.boldMigrated = true; }
     s.dnaTag ??= {};
+    s.dnaAvatar ??= {};
     s.personaLook ??= {};
     s.images.duo ??= true;
     if (!s.images.glossyMigrated) { if (['anime', 'western'].includes(s.images.style)) s.images.style = 'glossy'; s.images.glossyMigrated = true; }
@@ -147,7 +149,7 @@ function buildShell() {
             <div class="et-who" data-et-act="char">
                 <div class="et-ava-wrap"><img class="et-ava" alt=""><span class="et-ava-ring"></span></div>
                 <div class="et-who-text">
-                    <div class="et-name">Elephant Tavern</div>
+                    <div class="et-name-row"><div class="et-name">Elephant Tavern</div><span class="et-condition-chips"></span></div>
                     <div class="et-sub" data-et-act="scene"><span class="et-scene"></span></div>
                 </div>
             </div>

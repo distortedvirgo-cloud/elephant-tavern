@@ -87,7 +87,7 @@ export function cleanParticipants(list, kind, state = null, old = []) {
         if (side === 'enemy') bar = FOE_BAR[power];
         else if (side === 'ally') bar = 100;
         else { const n = state ? findNpc(state, name) : null; bar = n ? clamp(Math.round((n.lust ?? 30) * 0.5), 0, 50) : 15; }
-        out.push({ name, side, bar, power, peaks: 0, statuses: [] });
+        out.push({ name, side, bar, power, peaks: 0, statuses: clone(ST.listOf(state && findNpc(state, name))) });
     }
     return out.slice(0, 8);
 }
@@ -163,6 +163,22 @@ export const makesEdge = (enc, option) => SETUP_KINDS[enc.kind].includes(option.
 
 // ------------------------------------------------------------------ start
 
+/** Accept a start only with evidence from this turn and no round already in progress. */
+export function detectEncounter(report, reply, before, after, userName) {
+    if (before.enc || after.enc || !['combat', 'nsfw'].includes(report?.kind)) return null;
+    const visible = text => String(text ?? '').replace(/<!--[^]*?-->|<[^>]+>/gu, '').replace(/\s+/gu, ' ').trim();
+    const partner = typeof report.partner === 'string' ? report.partner.trim() : '';
+    const evidence = typeof report.evidence === 'string' ? visible(report.evidence) : '';
+    if (!partner || partner.length > 40 || partner.toLowerCase() === String(userName).trim().toLowerCase()
+        || evidence.length < 12 || evidence.length > 500 || !visible(reply).includes(evidence)) return null;
+    if (report.kind === 'nsfw') {
+        const restricted = holder => ['act', 'move'].includes(ST.blockOf(holder)) || ST.has(holder, 'charmed');
+        if (report.mutual !== true || report.forced === true
+            || [before, after, findNpc(before, partner), findNpc(after, partner)].some(restricted)) return null;
+    }
+    return { kind: report.kind, partner };
+}
+
 /**
  * Starts an encounter inside the game state.
  * opts: { kind, variant, partner, power (combat 1-3), role ('chaser'|'fleeing'), prefs, title_ru, intent, options }
@@ -191,7 +207,7 @@ export function startEncounter(state, opts = {}) {
     }
     const participants = cleanParticipants(opts.participants, v.kind, s);
     // a lone opponent is a participant too: conditions (stunned, bound…) need someone to hold them
-    if (!participants.length && partner !== '?') participants.push({ name: npc?.name || partner, side: v.kind === 'nsfw' ? 'partner' : 'enemy', bar: v.kind === 'nsfw' ? bars.her : (bars.foe ?? 100), power, peaks: 0, statuses: [] });
+    if (!participants.length && partner !== '?') participants.push({ name: npc?.name || partner, side: v.kind === 'nsfw' ? 'partner' : 'enemy', bar: v.kind === 'nsfw' ? bars.her : (bars.foe ?? 100), power, peaks: 0, statuses: clone(ST.listOf(npc)) });
     if (participants.length) {
         if (v.kind === 'combat' && variant !== 'chase') {
             const f = participants.filter(p => p.side === 'enemy');
@@ -203,6 +219,7 @@ export function startEncounter(state, opts = {}) {
     }
     s.enc = {
         id: uid(),
+        statusTimeline: true,
         participants,
         target: '',
         kind: v.kind,
@@ -392,6 +409,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
     let s = E.ensureState(clone(state));
     const enc = s.enc;
     if (!enc || enc.status !== 'active') return { state: s, round: null };
+    for (const participant of enc.participants ?? []) upgrade(participant);
     const option = cleanOptions([option0], enc.kind)[0] || { ru: '…', en: '…', skill: 'passion', power: 1, tags: [], kind: 'act', stage: 0 };
     const set = optionSetup(s, option, { focus });
     const roll = dice || E.rollDice(Math.random, set.adv ? 3 : 2);
@@ -577,7 +595,6 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         const victims = (enc.participants || []).filter(p => p.side === 'ally' && p.bar > 0);
         const baseOk = OUT_MULT[outcome] >= 1;
         // a blow wakes a sleeper; a move that really pins, blinds or scares leaves its mark
-        if (tgt && OUT_MULT[outcome] > 0 && ['attack', 'item'].includes(k) && ST.has(tgt, 'asleep')) { ST.remove(tgt, 'asleep'); notes.push({ kind: 'status_end', name: tgt.name, id: 'asleep' }); }
         if (option.inflict && baseOk && tgt && tgt.side === 'enemy' && tgt.bar > 0) {
             const e = ST.add(tgt, option.inflict, { by: '{{user}}' });
             if (e) { if (outcome === 'crit') e.left += 1; notes.push({ kind: 'status', name: tgt.name, id: e.id, left: e.left }); }
@@ -653,7 +670,11 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         s.enc.bars = B;
     }
     const encNow = s.enc;
-    for (const p of (encNow.participants || [])) { upgrade(p); for (const id of ST.tick(p)) notes.push({ kind: 'status_end', name: p.name, id }); }
+    for (const note of notes.filter(note => note.kind === 'status')) {
+        const holder = note.name ? encNow.participants?.find(p => p.name === note.name) : s;
+        const entry = ST.listOf(holder).find(status => status.id === note.id);
+        if (entry) entry.startedAt = s.turn + 1;
+    }
     // an opening: a successful set-up move (or any brilliant one) makes the next strike easier and stronger
     const baseMult = OUT_MULT[outcome];
     if (!refused && !usedEdge && ((baseMult >= 1 && makesEdge(encNow, option)) || outcome === 'crit')) { encNow.edge = true; notes.push({ kind: 'edge' }); }
@@ -769,24 +790,24 @@ export function encounterBlock(state, userName = '{{user}}') {
     const v = VARIANTS[enc.variant];
     const u = userName;
     const who = targetName(enc);
-    const P = enc.participants || [];
+    const participants = enc.participants || [];
     const lines = [];
     if (!r || r.turn !== state.turn) {
-        if (enc.status === 'active') lines.push(`ENCOUNTER in progress: ${v.en} with ${P.length ? P.map(p => p.name).join(', ') : who}. Keep replies to one short beat (80-130 words).`);
+        if (enc.status === 'active') lines.push(P.render('encounter_in_progress', { variant: v.en, participants: participants.length ? participants.map(p => p.name).join(', ') : who }));
         return lines.join('\n');
     }
     if (enc.forced && enc.kind === 'nsfw') lines.push(`${who} started this without asking: she is taking ${u}, and he may struggle against it or give in.`);
-    lines.push(`ENCOUNTER — ${v.en}${enc.kind === 'nsfw' ? ` with ${P.length > 1 ? P.map(p => p.name).join(' and ') : who}` : ` against ${foeLabel(enc)}`}, round ${r.round}. Write ONE short beat for this round only: 80-130 words, vivid, in the scene's voice. Never mention numbers, bars, rounds or dice.`);
-    if (P.length > 1) {
+    lines.push(P.render('encounter_round', { variant: v.en, participants: enc.kind === 'nsfw' ? ` with ${participants.length > 1 ? participants.map(p => p.name).join(' and ') : who}` : ` against ${foeLabel(enc)}`, round: r.round }));
+    if (participants.length > 1) {
         const band = (p) => enc.kind === 'nsfw' ? bandHer(p.bar) : p.side === 'ally' ? (p.bar <= 0 ? 'knocked out' : p.bar <= 40 ? 'battered' : 'holding up') : (p.bar <= 0 ? 'down' : p.bar <= 25 ? 'nearly broken' : p.bar <= 60 ? 'hurt' : 'still strong');
-        lines.push(`WHO IS HERE: ${P.map(p => `${p.name} (${p.side}, ${band(p)})`).join('; ')}. ${u}'s move this round was aimed at ${who}; the others act around it, in character.`);
+        lines.push(`WHO IS HERE: ${participants.map(p => `${p.name} (${p.side}, ${band(p)})`).join('; ')}. ${u}'s move this round was aimed at ${who}; the others act around it, in character.`);
     }
-    const cond = [...P.filter(p => ST.listOf(p).length).map(p => ST.describe(p.name, p)), ST.describe(u, state)].filter(Boolean);
-    if (cond.length) lines.push(`CONDITIONS (binding): ${cond.join('; ')}. Nobody does what their condition forbids: no blow, no escape, no getting up, no turning the tables until it ends or they are freed. Show the condition in the beat.`);
+    const cond = [...participants.filter(p => ST.listOf(p).length).map(p => ST.describe(p.name, p)), ST.describe(u, state)].filter(Boolean);
+    if (cond.length) lines.push(P.render('encounter_conditions_narrator', { conditions: cond.join('; ') }));
     for (const n of r.notes.filter(x => x.kind === 'status')) lines.push(`NEW CONDITION: ${n.name || u} is now ${n.id.toUpperCase()} — show exactly how it happened in this beat.`);
     for (const n of r.notes.filter(x => x.kind === 'status_end')) lines.push(`${n.name || u} is no longer ${n.id}: show them shaking it off or being freed.`);
     for (const n of r.notes.filter(x => x.kind === 'helpless')) lines.push(`${n.name} is ${n.id} and cannot carry out their move this round: show them helpless, struggling or dazed instead.`);
-    if (enc.status === 'active') lines.push(`The ${enc.kind === 'nsfw' ? 'scene' : 'encounter'} is NOT over: in this beat nobody leaves, flees, yields, faints, is knocked out, calls it off or finishes it — the game decides when it ends, and it will say so.${enc.kind === 'nsfw' ? ` Her clear "stop" always counts: if ${who} wants it to end, she says so in words and the beat honours it.` : ''}`);
+    if (enc.status === 'active') lines.push(P.render('encounter_continuity', { kind: enc.kind === 'nsfw' ? 'scene' : 'encounter', stop: enc.kind === 'nsfw' ? ` Her clear "stop" always counts: if ${who} wants it to end, she says so in words and the beat honours it.` : '' }));
     if (r.hitAlly) lines.push(`${u} turned on his ally ${who}: show her shock, hurt or anger; she may fight back or lose trust in him.`);
     const act = r.free ? `${u}'s own move` : `${u}'s move ("${r.option.en.replace(/\{target\}/g, who).replace(/^\*|\*$/g, '')}")`;
     if (r.refused) lines.push(`THIS ROUND: ${act} — ${who} stops it or turns it down: ${enc.kind === 'nsfw' ? 'not that, not now; in character, the mood dips but she stays in the scene' : 'it fails'}.`);
@@ -823,7 +844,7 @@ export function encounterBlock(state, userName = '{{user}}') {
             ended: 'This is the last beat of the encounter: wind it down.',
         }[enc.status];
         lines.push(end);
-        if (state.eroge && enc.kind === 'combat' && enc.status === 'lost') lines.push(`ERO-GE: the defeat leaves ${P.find(p => p.side === 'ally')?.name || 'whoever lost (an ally or a female foe)'} in a revealing, helpless or humiliating predicament that ${u} can see — torn or slipping clothes, bindings, a compromising pose, capture; played for embarrassment and tease, then it moves to rescue, escape or aftermath. `);
+        if (state.eroge && enc.kind === 'combat' && enc.status === 'lost') lines.push(`ERO-GE: the defeat leaves ${participants.find(p => p.side === 'ally')?.name || 'whoever lost (an ally or a female foe)'} in a revealing, helpless or humiliating predicament that ${u} can see — torn or slipping clothes, bindings, a compromising pose, capture; played for embarrassment and tease, then it moves to rescue, escape or aftermath. `);
     }
     return lines.join('\n');
 }
@@ -845,7 +866,7 @@ function conditionsNote(state) {
     if (!enc) return '';
     const held = (enc.participants || []).filter(p => ST.listOf(p).length);
     const lines = [];
-    if (held.length) lines.push(`Conditions: ${held.map(p => ST.describe(p.name, p)).join('; ')}. A character cannot do what their condition forbids: the announced move ("intent") must come from someone who is able to act, or be that character struggling against the condition; nobody under a condition leaves the scene ("gone").`);
+    if (held.length) lines.push(P.render('enc_conditions_cards', { conditions: held.map(p => ST.describe(p.name, p)).join('; ') }));
     if (held.some(p => p.side === 'ally' && ST.blockOf(p))) lines.push('An ally is held by a condition: make one or two of the four cards a way to free or protect them (kind defend, item, talk or trick aimed at that ally).');
     if (ST.listOf(state).length) lines.push(`{{user}}'s own conditions: ${ST.describe('{{user}}', state)}. ${ST.blockOf(state) ? 'At least two of the four cards are ways to break free or resist (kind defend); the others only what the condition still allows.' : 'The cards reflect it.'}`);
     return lines.length ? '\n' + lines.join('\n') : '';

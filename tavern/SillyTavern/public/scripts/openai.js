@@ -43,6 +43,7 @@ import {
     promptManagerDefaultPromptOrders,
 } from './PromptManager.js';
 
+import { countReplyWords, replyWordTarget } from './elephant/chat/word-continuation.js';
 import { forceCharacterEditorTokenize, getCustomStoppingStrings, persona_description_positions, power_user } from './power-user.js';
 import { SECRET_KEYS, secret_state, writeSecret } from './secrets.js';
 
@@ -388,6 +389,7 @@ export const settingsToUpdate = {
     media_inlining: ['#openai_media_inlining', 'media_inlining', true, false],
     inline_image_quality: ['#openai_inline_image_quality', 'inline_image_quality', false, false],
     continue_prefill: ['#continue_prefill', 'continue_prefill', true, false],
+    continue_min_words: ['#continue_min_words', 'continue_min_words', false, false],
     continue_postfix: ['#continue_postfix', 'continue_postfix', false, false],
     function_calling: ['#openai_function_calling', 'function_calling', true, false],
     tool_call_recurse_limit: ['#tool_call_recurse_limit', 'tool_call_recurse_limit', false, false],
@@ -499,6 +501,7 @@ const default_settings = {
     inline_image_quality: 'auto',
     bypass_status_check: false,
     continue_prefill: false,
+    continue_min_words: 0,
     function_calling: false,
     tool_call_recurse_limit: 5,
     names_behavior: character_names_behavior.DEFAULT,
@@ -905,10 +908,19 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     // Reserve budget for continue nudge
     let continueMessageCollection = null;
     if (type === 'continue' && cyclePrompt && !oai_settings.continue_prefill) {
+        const wordTarget = selected_group ? 0 : replyWordTarget(oai_settings.continue_min_words);
+        const remaining = wordTarget - countReplyWords(cyclePrompt);
+        const isHemmingway = oai_settings.chat_completion_source === chat_completion_sources.NANOGPT
+            && getChatCompletionModel() === 'hemmingway/hemmingway-1.5';
+        const develop = remaining >= 35 ? ' Develop the scene in two or three paragraphs of complete sentences.' : '';
+        const targetInstruction = remaining > 0
+            ? `
+Add at least ${remaining} new words of scene prose.${develop} Stay in the same moment and language. Develop the NPC’s next observable action and its consequence, and end on a complete sentence. Leave the player’s choices and words open. Continue directly from the last line. Do not repeat it, restart the scene, or resolve a check again. Return only the new in-world prose.`
+            : '';
         const promptObject = {
             identifier: 'continueNudge',
-            role: 'system',
-            content: substituteParamsExtended(oai_settings.continue_nudge_prompt, { lastChatMessage: String(cyclePrompt).trim() }),
+            role: isHemmingway && remaining > 0 ? 'user' : 'system',
+            content: substituteParamsExtended(oai_settings.continue_nudge_prompt, { lastChatMessage: String(cyclePrompt).trim() }) + targetInstruction,
             system_prompt: true,
         };
         continueMessageCollection = new MessageCollection('continueNudge');
@@ -5054,6 +5066,13 @@ function onSettingsPresetChange() {
                 continue;
             }
 
+            if (key === 'continue_min_words') {
+                const minimum = replyWordTarget(preset[key]);
+                updateInput(selector, minimum);
+                oai_settings[setting] = minimum;
+                continue;
+            }
+
             if (preset[key] !== undefined) {
                 if (isCheckbox) {
                     updateCheckbox(selector, preset[key]);
@@ -7040,6 +7059,12 @@ export function initOpenAI() {
 
     $('#openai_inline_image_quality').on('input', function () {
         oai_settings.inline_image_quality = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#continue_min_words').on('change', function () {
+        oai_settings.continue_min_words = replyWordTarget($(this).val());
+        $(this).val(oai_settings.continue_min_words);
         saveSettingsDebounced();
     });
 

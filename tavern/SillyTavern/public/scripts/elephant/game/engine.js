@@ -1,3 +1,4 @@
+import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensitivity.js';
 /*
  * Elephant Game — the rules engine. Pure functions, no DOM, no LLM.
  *
@@ -247,6 +248,7 @@ export function mergeNpcs(s, keepName, dropName) {
     if (keep.other.past == null) keep.other.past = drop.other.past;
     keep.positions = uniq(keep.positions, drop.positions, 12); keep.places = uniq(keep.places, drop.places, 10);
     keep.likes = uniq(keep.likes, drop.likes, 10); keep.spots = uniq(keep.spots, drop.spots, 6);
+    keep.sensitivity = mergeSensitivity(keep.sensitivity, drop.sensitivity);
     keep.limits = uniq(keep.limits, drop.limits, 6); keep.dislikes = uniq(keep.dislikes, drop.dislikes, 6);
     keep.deeds = uniq(keep.deeds, drop.deeds, 12);
     keep.diary = [...keep.diary, ...drop.diary].sort((x, y) => String(x.time).localeCompare(String(y.time))).slice(-40);
@@ -317,6 +319,7 @@ export function ensureNpc(n) {
     n.places ??= [];
     n.likes ??= [];
     n.spots ??= [];
+    n.sensitivity ??= [];
     n.limits ??= [];
     n.last ??= null;
     n.pace ??= 'normal';
@@ -544,6 +547,19 @@ export function ensureState(s) {
     s.journal ??= [];
     s.level ??= 1; s.xp ??= 0; s.unspent ??= 0;
     for (const n of Object.values(s.npcs || {})) ensureNpc(n);
+    if (s.enc && !s.enc.statusTimeline) {
+        for (const participant of s.enc.participants ?? []) {
+            const npc = resolveNpc(s, participant.name);
+            if (participant.status) {
+                ST.add(participant, participant.status.id, { left: participant.status.left, by: participant.status.by });
+                delete participant.status;
+            }
+            for (const entry of ST.listOf(npc)) {
+                if (!ST.has(participant, entry.id)) (participant.statuses ??= []).push(clone(entry));
+            }
+        }
+        s.enc.statusTimeline = true;
+    }
     return s;
 }
 // ------------------------------------------------------------------ economy
@@ -974,13 +990,18 @@ export function resolveCheck(state, check, opts = {}) {
     const inflict = ST.statusId(check.inflict);
     if (inflict && ['crit', 'success', 'near'].includes(outcome) && check.target) {
         const victim = findNpcIn(s, check.target);
-        if (victim) { ensureNpc(victim); const e = ST.add(victim, inflict, { by: '{{user}}' }); if (e) { if (outcome === 'crit') e.left += 2; if (outcome === 'near') e.left = Math.max(1, e.left - 1); notes.push({ kind: 'status', name: victim.name, id: e.id, left: e.left }); } }
+        if (victim) {
+            const duration = ST.STATUSES[inflict].left + (outcome === 'crit' ? 2 : outcome === 'near' ? -1 : 0);
+            const entry = ST.add(ensureNpc(victim), inflict, { left: Math.max(1, duration), by: '{{user}}' });
+            entry.startedAt = s.turn + 1;
+            notes.push({ kind: 'status', name: victim.name, id: entry.id, left: entry.left });
+        }
     }
 
     // Getting out of a condition: a success breaks the bonds, shakes off the charm, brings the hero round.
     const cond = conditionModifier(state, { ...check, skill });
     if (cond.frees && ['crit', 'success', 'near'].includes(outcome)) {
-        const gone = [...ST.free(s), ...(skill === 'resolve' && ST.remove(s, 'charmed') ? ['charmed'] : [])];
+        const gone = ST.free(s);
         for (const id of gone) notes.push({ kind: 'status_end', name: '', id });
     }
 
@@ -1160,26 +1181,40 @@ export function parseTrackerLine(text) {
  * Applies the extractor's report of what happened in the narrator's reply.
  * Everything is clamped: the model reports, the engine decides how much it counts.
  */
-export function applyReport(state, report, { trackerLine = null, colors = null, userName = '', playerText = '', reply = '' } = {}) {
+export function applyReport(state, report, { trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true } = {}) {
     const s = ensureState(clone(state));
     const notes = [];
     const events = [];
     s.turn += 1;
     sweepClocks(s);
-    // conditions: one turn passes (hours of story time pass faster), poison and bleeding drain the hero
-    const ticks = 1 + Math.min(12, Math.floor((Number(report?.minutes) || 0) / 60));
-    for (const id of ST.tick(s, ticks)) notes.push({ kind: 'status_end', name: '', id });
-    for (const n of Object.values(s.npcs)) for (const id of ST.tick(n, ticks)) notes.push({ kind: 'status_end', name: n.name, id });
-    if (ST.dotOf(s) && s.turn % 3 === 0) strain(s, 1, notes, ST.has(s, 'poisoned') ? 'яд' : 'кровь');
-    for (const c of (Array.isArray(report?.statuses) ? report.statuses : []).slice(0, 4)) {
-        const who = String(c?.who || '').trim();
-        const hero = !who || /^(\{\{user\}\}|user|player|hero|you)$/i.test(who) || (userName && sameName(who, userName));
-        const holder = hero ? s : resolveNpc(s, who);
-        const id = ST.statusId(c?.id);
-        if (!holder || !id) continue;
-        if (c.on === false) { if (ST.remove(holder, id)) notes.push({ kind: 'status_end', name: hero ? '' : holder.name, id }); }
-        else if (!ST.has(holder, id)) { const e = ST.add(holder, id, { by: c.by }); notes.push({ kind: 'status', name: hero ? '' : holder.name, id, left: e.left }); }
+    const previousConditions = new Map();
+    const participants = s.enc?.participants ?? [];
+    const holders = [s, ...participants, ...Object.values(s.npcs).filter(npc => !participants.some(p => resolveNpc(s, p.name) === npc))];
+    for (const holder of holders) previousConditions.set(holder, new Set(ST.listOf(holder).map(condition => condition.id)));
+    if (advanceStatuses) {
+        s.expiredStatuses = [];
+        for (const holder of holders) {
+            for (const id of ST.tick(holder, s.turn)) {
+                const end = { kind: 'status_end', name: holder === s ? '' : holder.name, id };
+                notes.push(end);
+                s.expiredStatuses.push(end);
+            }
+        }
+        if (ST.dotOf(s) && s.turn % 3 === 0) strain(s, 1, notes, ST.has(s, 'poisoned') ? 'яд' : 'кровь');
     }
+    const syncParticipants = () => {
+        for (const participant of participants) {
+            let npc = resolveNpc(s, participant.name);
+            if (!npc && ST.listOf(participant).length) {
+                const usedColors = new Set(Object.values(s.npcs).map(n => n.color));
+                const color = NPC_COLORS.find(value => !usedColors.has(value)) ?? NPC_COLORS[0];
+                npc = s.npcs[participant.name.toLowerCase()] = ensureNpc({
+                    name: participant.name, color, met: s.turn, seen: s.turn, present: s.enc.status === 'active',
+                });
+            }
+            if (npc) npc.statuses = clone(ST.listOf(participant));
+        }
+    };
     const xp = (n, why) => { if (n > 0) { s.xp += n; notes.push({ kind: 'xp', delta: n, why }); } };
     const learner = hasPerk(s, 'fast_learner') ? 1 : 0;
     // A new scene starts with a scene change or a big jump in time; the intimacy pace counts per scene.
@@ -1200,12 +1235,17 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     // an offer nobody picked up fades after a while
     s.offers = (s.offers || []).filter(o => !(o.status === 'offered' && o.hooks > 12));
     if (!report) {
+        syncParticipants();
         advanceNpcPlans(s);
         return { state: s, notes, events };
     }
 
     // relationships, romance, intimacy
     const touched = new Set();
+    const trainedNpcs = new Set();
+    const preventsSensitivityGain = id => id === 'charmed' || ['act', 'move'].includes(ST.STATUSES[id]?.block);
+    const sensitivityRestricted = holder => ST.listOf(holder).some(status => preventsSensitivityGain(status.id))
+        || [...(previousConditions.get(holder) ?? [])].some(preventsSensitivityGain);
     for (const n of Array.isArray(report.npcs) ? report.npcs.slice(0, 6) : []) {
         const name = String(n?.name || '').trim();
         if (!name || name.length > 40) continue;
@@ -1390,6 +1430,14 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
         };
         addTo(npc.likes, n.likes_ru, 10, 'like');
         addTo(npc.spots, n.weak_spots_ru, 6, 'spot');
+        const participant = participants.find(entry => resolveNpc(s, entry.name) === npc);
+        const lastRound = s.enc?.lastRound;
+        const refused = lastRound?.turn === s.turn - 1 && lastRound?.refused;
+        if (advanceStatuses && s.eroge && !refused && !trainedNpcs.has(key)
+            && ![s, npc, participant].some(sensitivityRestricted)) {
+            trainedNpcs.add(key);
+            observeSensitivity(npc, n.sensitivity_touched, reply);
+        }
         addTo(npc.limits, n.limits_ru, 6, 'limit');
     }
     // Arousal cools down when nothing keeps it up.
@@ -1469,6 +1517,27 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     }
 
     recordStoryMemory(s, report, { playerText, reply });
+    if (advanceStatuses) {
+        const plainReply = String(reply).replace(/<[^>]*>/gu, '').replace(/\s+/gu, ' ');
+        for (const change of (Array.isArray(report.statuses) ? report.statuses : []).slice(0, 8)) {
+            const id = ST.statusId(change?.id);
+            const quote = String(change?.evidence ?? '').trim().replace(/\s+/gu, ' ');
+            if (!id || quote.length < 8 || !plainReply.includes(quote) || typeof change.on !== 'boolean') continue;
+            const who = String(change.who ?? '').trim();
+            const hero = !who || /^(\{\{user\}\}|user|player|hero|you)$/i.test(who) || (userName && sameName(who, userName));
+            const npc = hero ? null : resolveNpc(s, who);
+            const participant = hero ? null : participants.find(p => sameName(p.name, who) || (npc && resolveNpc(s, p.name) === npc));
+            const holder = hero ? s : participant ?? npc;
+            if (!holder) continue;
+            if (!change.on) {
+                if (!ST.isTimed(id) && ST.remove(holder, id)) notes.push({ kind: 'status_end', name: hero ? '' : holder.name, id });
+            } else if (!previousConditions.get(holder)?.has(id) && !ST.has(holder, id)) {
+                const entry = ST.add(holder, id, { by: change.by });
+                if (entry) notes.push({ kind: 'status', name: hero ? '' : holder.name, id, left: entry.left });
+            }
+        }
+    }
+    syncParticipants();
     advanceNpcPlans(s);
     levelUp(s, notes);
     return { state: s, notes, events };
@@ -1565,6 +1634,10 @@ export function npcLine(n0, userName = '{{user}}', state = null, turn = {}) {
     }
     if (n.likes.length) parts.push(`known turn-ons: ${n.likes.join(', ')}`);
     if (n.spots.length) parts.push(`weak spots (strong reaction when touched): ${n.spots.join(', ')}`);
+    if (state?.eroge) {
+        const trained = sensitivityRows(n).filter(zone => zone.level >= 2);
+        if (trained.length) parts.push(P.render('sensitivity_narrator', { zones: trained.map(zone => `${zone.name} (${zone.level >= 4 ? 'pronounced' : 'noticeable'})`).join(', ') }));
+    }
     if (n.limits.length) parts.push(`limits they have set: ${n.limits.join(', ')}`);
     if (state) {
         if (n.speechLanguage) parts.push(`established usual speech language: ${n.speechLanguage}; switch only as established in this scene`);
@@ -1655,6 +1728,8 @@ export function narratorBlock(state0, {
         if (ev.kind === 'clock_full' && ev.clock.kind === 'progress') lines.push(`MILESTONE REACHED: "${ev.clock.name}" is achieved — let it land.`);
         if (ev.kind === 'breakdown') lines.push(`${userName}'s nerves snap — show a brief loss of composure (do not dictate their words).`);
     }
+    const expired = (state.expiredStatuses ?? []).filter(entry => ST.STATUSES[entry.id]);
+    if (expired.length) lines.push(P.render('narrator_recovery', { expired: expired.map(entry => `${entry.name || userName}: ${entry.id} has expired`).join('; ') }));
     const cond = conditionsLine(state, userName);
     if (cond) lines.push(`${cond} Show conditions through observable effects. Silence can be the entire response from a character.`);
     const extra = P.render('narrator_extra', { user: userName }).trim();
@@ -1665,9 +1740,7 @@ export function narratorBlock(state0, {
 
 export function roleplaySpeechBlock(state) {
     const instructions = [
-        'SPEECH RULES (binding where a status or language is established). Dialogue is optional. Let a pause, a gesture, breathing or a change in the surroundings carry the beat. A question alone does not require an answer.',
-        'An asleep or unconscious character stays silent until a grounded waking event or recovery. A hypnotized character stays silent unless their controller explicitly commands speech in the scene, and then gives only the brief permitted utterance. A gagged or magically silenced character cannot speak while the effect applies. Never end a condition merely to create a reply.',
-        'Keep narration in the story language. Write actual speech in the language established for that speaker or exchange. Keep the original words, not a paraphrase in the narration language. Wrap genuinely different-language speech, including its quotes, in <span lang="xx">…</span>, where xx is its language code (use und for a fictional language with no standard code). Keep the span within the speaker’s usual colour tag, if used. Only show an in-world translation when someone who understands the language actually interprets it.',
+        P.render('roleplay_speech'),
     ];
     const roster = new Map();
     const participants = state?.enc?.status === 'active' ? state.enc.participants || [] : [];
@@ -1692,8 +1765,11 @@ export function roleplaySpeechBlock(state) {
 
 /** "CONDITIONS: Igor is POISONED…; Mara is BOUND…" for every prompt that must respect them. */
 export function conditionsLine(state, userName = '{{user}}') {
-    const parts = [ST.describe(userName, state), ...Object.values(state.npcs || {}).filter(n => n.present !== false || ST.listOf(n).length).map(n => ST.describe(n.name, n))].filter(Boolean);
-    return parts.length ? `CONDITIONS (binding): ${parts.join('; ')}. Nobody does what their condition forbids until it ends or they are cured or freed.` : '';
+    const participants = state.enc?.participants ?? [];
+    const npcs = Object.values(state.npcs || {}).filter(n => n.present !== false || ST.listOf(n).length);
+    const holders = [...participants, ...npcs.filter(n => !participants.some(p => resolveNpc(state, p.name) === n))];
+    const parts = [ST.describe(userName, state), ...holders.map(holder => ST.describe(holder.name, holder))].filter(Boolean);
+    return parts.length ? P.render('narrator_conditions', { conditions: parts.join('; ') }) : '';
 }
 
 /** Who the player is (persona description): every helper model gets it with the game state. */
@@ -1732,18 +1808,24 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
     const memory = storyMemoryForTracker(state, user);
     const history = memory.obligations.length || memory.secrets.length
         ? `Established promises, debts and secret holders (references, never evidence of a new disclosure): ${JSON.stringify(memory)}` : '';
-    return P.render('extractor', {
+    const encounter = P.render('encounter_detect');
+    const narration = String(reply || '');
+    const prompt = P.render('extractor', {
         user, char, state: [
             personaLine(user), stateSummary(state).replaceAll('{{user}}', user),
             plans.length ? `Existing NPC plans (reference, not new evidence):\n${plans.join('\n')}` : '',
             history,
         ].filter(Boolean).join('\n'),
         memory: memoryState ? `\nStory state card:\n${memoryState.slice(0, 2000)}\n` : '',
-        player: String(userText || '').slice(0, 1200), reply: String(reply || '').slice(0, 3500),
-        eroge: state.eroge ? erogeHelperNote() + '\n' : '', format: P.render('extractor_format', { user }),
+        player: String(userText || '').slice(0, 1200),
+        reply: narration.length > 9000 ? `${narration.slice(0, 3000)}\n[…]\n${narration.slice(-6000)}` : narration,
+        eroge: state.eroge ? erogeHelperNote() + '\n' + P.render('sensitivity_tracker') + '\n' : '',
+        encounter,
+        format: P.render('extractor_format', { user }),
         currency: state.currency, scale: scaleLine(state),
         counted: [...(state.pending || []), 'rewards of side quests listed in the game state (the game pays them itself when the goal is done)'].join('; '),
     });
+    return P.varsOf(P.textOf('extractor')).includes('encounter') ? prompt : `${prompt}\n\n${encounter}`;
 }
 
 export function parseJsonLine(text) {

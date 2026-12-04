@@ -37,11 +37,13 @@ export async function loadHelperModels() {
  *   2. a Connection Manager profile (ours, else Elephant Memory's);
  *   3. the main model, if allowed.
  */
-export async function callHelper(settings, systemText, userText, maxTokens = 400, { json = false, requireComplete = false } = {}) {
+export async function callHelper(settings, systemText, userText, maxTokens = 400, { json = false, requireComplete = false, image = '' } = {}) {
     const c = ctx();
     const messages = [
         { role: 'system', content: systemText },
-        { role: 'user', content: userText },
+        { role: 'user', content: image
+            ? [{ type: 'text', text: userText }, { type: 'image_url', image_url: { url: image } }]
+            : userText },
     ];
     if (settings.helperModel) {
         const res = await fetch('/api/elephant/complete', {
@@ -62,6 +64,7 @@ export async function callHelper(settings, systemText, userText, maxTokens = 400
             includePreset: false,
             includeInstruct: true,
         });
+        if (requireComplete && ['length', 'max_tokens'].includes(res?.finishReason)) throw new Error('helper-response-truncated');
         return String(typeof res === 'string' ? res : res?.content ?? '').trim();
     }
     if (!settings.allowMainModel) throw new Error('no-helper');

@@ -28,15 +28,17 @@ android {
         }
     }
 
-    // One stable key (from CI secrets), so every build installs over the previous one.
-    // Without it, release builds fall back to the local debug key.
+    // Release APKs must never inherit the debug signing configuration.
     val keystorePath = System.getenv("ET_KEYSTORE")
     val keystorePassword = System.getenv("ET_KEYSTORE_PASSWORD")
-    val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists() && !keystorePassword.isNullOrBlank()
+    val hasReleaseKey = !keystorePath.isNullOrBlank() || !keystorePassword.isNullOrBlank()
     signingConfigs {
         if (hasReleaseKey) {
+            require(!keystorePath.isNullOrBlank() && file(keystorePath).isFile && !keystorePassword.isNullOrBlank()) {
+                "Set ET_KEYSTORE to the release keystore file and ET_KEYSTORE_PASSWORD to its password."
+            }
             create("release") {
-                storeFile = file(keystorePath!!)
+                storeFile = file(keystorePath)
                 storePassword = keystorePassword
                 keyAlias = System.getenv("ET_KEY_ALIAS") ?: "elephant"
                 keyPassword = keystorePassword
@@ -47,7 +49,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

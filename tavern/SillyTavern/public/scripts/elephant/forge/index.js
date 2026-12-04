@@ -11,7 +11,7 @@
 import { oai_settings } from '../../openai.js';
 import { ctx, toast, haptic, log } from '../stage/helper.js';
 import { power_user } from '../../power-user.js';
-import { initPersona, setUserAvatar, getUserAvatars } from '../../personas.js';
+import { initPersona, setUserAvatar, getUserAvatars, user_avatar } from '../../personas.js';
 import { DNA_VERSION, stylePrefixFor, negativeFor, styleNegative } from '../stage/imagegen.js';
 
 const $ = (...a) => globalThis.jQuery(...a);
@@ -197,8 +197,10 @@ function parsePersona(text) {
     return o;
 }
 
-async function savePersona(p, avatarB64, ch, link) {
+async function savePersona(p, avatarB64, ch) {
     const c = ctx();
+    const chatId = c.getCurrentChatId();
+    const standard = user_avatar;
     const avatarId = `${Date.now()}-${p.name.replace(/[^a-zA-Z0-9]/g, '') || 'persona'}.png`;
     let file;
     if (avatarB64) {
@@ -213,17 +215,28 @@ async function savePersona(p, avatarB64, ch, link) {
     const res = await fetch('/api/avatars/upload', { method: 'POST', headers: c.getRequestHeaders({ omitContentType: true }), cache: 'no-cache', body: fd });
     if (!res.ok) throw new Error(`Не удалось сохранить аватар персоны (${res.status})`);
     await initPersona(avatarId, p.name, p.description, p.title);
-    if (link && ch?.avatar) {
-        // one persona per card: the new one replaces an older link to this card
-        for (const d of Object.values(power_user.persona_descriptions)) if (Array.isArray(d.connections)) d.connections = d.connections.filter(x => !(x.type === 'character' && x.id === ch.avatar));
-        power_user.persona_descriptions[avatarId].connections = [{ type: 'character', id: ch.avatar }];
+    const people = power_user.persona_descriptions;
+    for (const person of Object.values(people)) {
+        if (Array.isArray(person.connections)) person.connections = person.connections.filter(connection => connection.type !== 'character' || connection.id !== ch.avatar);
+    }
+    const created = people[avatarId];
+    created.connections = [{ type: 'character', id: ch.avatar }];
+    created.elephantCard = ch.avatar;
+    // Keep the ordinary persona available on unlinked cards, even when the player had no explicit default.
+    if (!power_user.default_persona && standard && !people[standard]?.elephantCard && !people[standard]?.connections?.length) {
+        power_user.default_persona = standard;
     }
     // the image model keeps the player's look for shots where both are in the frame
     const stage = c.extensionSettings.elephant_stage;
     if (stage && p.danbooru_tags) { stage.personaLook ??= {}; stage.personaLook[avatarId] = p.danbooru_tags; }
     c.saveSettingsDebounced();
     await getUserAvatars(true, avatarId);
-    await setUserAvatar(avatarId, { toastPersonaNameChange: false });
+    const now = ctx();
+    if (chatId != null && now.getCurrentChatId() === chatId && now.chatMetadata === c.chatMetadata && openCard()?.avatar === ch.avatar) {
+        now.chatMetadata.persona = avatarId;
+        await setUserAvatar(avatarId, { toastPersonaNameChange: false });
+        if (ctx().chatMetadata === now.chatMetadata) await now.saveMetadata();
+    }
     return avatarId;
 }
 
@@ -244,7 +257,7 @@ function renderPersonaForm(prev = {}) {
         <textarea id="ef_p_request" class="text_pole" rows="4" placeholder="Например: «парень, наёмник с тёмным прошлым, её старый знакомый» или «новенькая в команде, наивная, но упрямая»">${escapeHtml(prev.request || '')}</textarea>
         <input id="ef_p_name" class="text_pole" type="text" maxlength="40" placeholder="Имя (необязательно)" value="${escapeHtml(prev.name || '')}">
         <label class="ef-check"><input type="checkbox" id="ef_p_avatar" ${prev.withAvatar === false ? '' : 'checked'}><span>Нарисовать аватар</span></label>
-        <label class="ef-check"><input type="checkbox" id="ef_p_link" ${prev.link === false ? '' : 'checked'}><span>Привязать к этой карточке — будет включаться сама</span></label>
+        <p class="ef-note">Персона сохраняется для этой карточки и текущего чата.</p>
         <div class="ef-model">Модель текста: <b>${escapeHtml(textModel() || 'не выбрана')}</b></div>
         <button class="ef-btn" id="ef_p_go"><i class="fa-solid fa-wand-magic-sparkles"></i> Создать персону</button>`);
     $('#ef_p_go').on('click', generatePersona);
@@ -253,7 +266,7 @@ function renderPersonaForm(prev = {}) {
 async function generatePersona() {
     const ch = openCard();
     if (!ch) return toast().info('Откройте чат с персонажем');
-    const form = { request: String($('#ef_p_request').val() || '').trim(), name: String($('#ef_p_name').val() || '').trim(), withAvatar: $('#ef_p_avatar').prop('checked'), link: $('#ef_p_link').prop('checked') };
+    const form = { request: String($('#ef_p_request').val() || '').trim(), name: String($('#ef_p_name').val() || '').trim(), withAvatar: $('#ef_p_avatar').prop('checked') };
     const model = textModel();
     if (!model) return toast().warning('Подключите NanoGPT и выберите модель');
     try {
@@ -302,13 +315,13 @@ function renderPersonaPreview() {
     const keep = () => { pdraft.p.description = String($('#ef_p_desc').val() || '').trim() || pdraft.p.description; };
     $('#ef_p_save').on('click', async function () {
         keep();
-        if (!ch || ch.avatar !== pdraft.chAvatar) return toast().warning('Открыта другая карточка — вернитесь к той, для которой создавалась персона');
+        if (!ch || openCard()?.avatar !== pdraft.chAvatar) return toast().warning('Открыта другая карточка — вернитесь к той, для которой создавалась персона');
         this.disabled = true;
         try {
             progress('Сохраняю персону…');
-            await savePersona(pdraft.p, pdraft.avatar, ch, form.link);
+            await savePersona(pdraft.p, pdraft.avatar, ch);
             close();
-            toast().success(`Теперь ты — ${pdraft.p.name}${form.link ? `. Персона привязана к «${ch.name}»` : ''}`);
+            toast().success(`Персона «${pdraft.p.name}» привязана к «${ch.name}»`);
             pdraft = null;
         } catch (e) {
             toast().error(e.message);

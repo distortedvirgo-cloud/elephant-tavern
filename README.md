@@ -127,15 +127,15 @@ SillyTavern как настоящее Android-приложение. Внутри
 
 ## Сборка
 
-Всё собирает GitHub Actions (`.github/workflows/build.yml`): каждый пуш в `main` даёт APK
-в артефактах, тег `vX.Y.Z` — релиз.
+Сборки из `main` и теги `vX.Y.Z` подписываются постоянным ключом в GitHub Actions.
+Pull request собирает отдельный тестовый APK с debug-подписью.
 
 Локально (JDK 17+, Android SDK 35, NDK 27.2, CMake 3.22, Node 20+):
 
 ```bash
 ./scripts/fetch-libnode.sh      # Node.js для Android (nodejs-mobile)
 ./tavern/build-bundle.sh        # SillyTavern + расширения → app/src/main/assets/tavern.zip
-./gradlew assembleRelease
+./gradlew assembleDebug
 ```
 
 SillyTavern живёт в репо как обычный код. Новую версию upstream подтягивать по желанию:
@@ -143,20 +143,26 @@ SillyTavern живёт в репо как обычный код. Новую ве
 
 ### Ключ подписи
 
-Чтобы новые версии ставились поверх старых без потери данных, все сборки подписываются одним
-ключом. Он не лежит в репозитории — Actions берёт его из секретов
+Чтобы новые версии ставились поверх старых, сохраняйте один и тот же ключ для всех сборок
+из `main` и релизов. Actions берёт ключ из секретов репозитория
 (**Settings → Secrets and variables → Actions**):
 
 - `SIGNING_KEYSTORE_B64` — keystore (PKCS12, alias `elephant`) в base64;
 - `SIGNING_PASSWORD` — пароль к нему.
 
-Без секретов APK собирается с временным debug-ключом (Actions предупредит), и такую
-сборку придётся ставить начисто. Создать свой ключ:
+Без этих секретов релизная сборка остановится. Резервную копию ключа и пароль храните
+за пределами репозитория. Чтобы подготовить новый ключ, если постоянного ещё нет:
 
 ```bash
-keytool -genkeypair -keystore release.jks -storetype PKCS12 -alias elephant -keyalg RSA -keysize 3072 -validity 36500 -dname "CN=Elephant Tavern"
-base64 -w0 release.jks   # → SIGNING_KEYSTORE_B64
+keytool -genkeypair -keystore /path/to/elephant-release.jks -storetype PKCS12 -alias elephant -keyalg RSA -keysize 3072 -validity 36500 -dname "CN=Elephant Tavern"
+base64 -w0 /path/to/elephant-release.jks | gh secret set SIGNING_KEYSTORE_B64
+gh secret set SIGNING_PASSWORD
 ```
+
+Сборка проверяет SHA-256 сертификата по отпечатку постоянного ключа и сверяет подпись
+готового APK с сертификатом из хранилища. Переменную Actions `SIGNING_CERT_SHA256`
+используйте только при запланированной смене ключа. При переходе со сборки с debug-подписью потребуется одна
+переустановка. Сначала сохраните данные приложения.
 
 ## Лицензия
 

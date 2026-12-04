@@ -1,3 +1,4 @@
+import { render as renderPrompt } from '../game/prompts.js';
 /*
  * Elephant Stage — automatic illustrations through NanoGPT.
  *
@@ -11,6 +12,7 @@
  */
 import { saveBase64AsFile } from '../../utils.js';
 import { power_user } from '../../power-user.js';
+import { avatarAppearance } from './avatar-reference.js';
 import { user_avatar } from '../../personas.js';
 import { ctx, callHelper, memoryState, currentCharacter, recentMessages, clampWords, log } from './helper.js';
 
@@ -72,9 +74,11 @@ export const personaKey = () => user_avatar;
 
 export async function buildPrompt(settings, mode, mesId) {
     const c = ctx();
-    const dna = await visualDna(settings).catch(() => '');
+    const character = currentCharacter();
+    const [dna, avatar] = await Promise.all([visualDna(settings).catch(() => ''), avatarAppearance(settings, character)]);
+    if (character?.key !== currentCharacter()?.key || c.chatMetadata !== ctx().chatMetadata) throw new Error('Чат сменился');
     const state = memoryState();
-    const exact = String(settings.dnaTag?.[currentCharacter()?.key] || '').trim();
+    const exact = String(settings.dnaTag?.[character?.key] || '').trim();
     // the player can be in the frame only when the app knows what they look like
     const look = settings.duo === false ? '' : await personaLook(settings, { generate: ['duo', 'auto'].includes(mode) }).catch(() => '');
     if (mode === 'duo' && !look) mode = 'pov';
@@ -91,7 +95,9 @@ export async function buildPrompt(settings, mode, mesId) {
     const custom = settings.prompts?.[mode];
     const key = mode === 'auto' && look ? 'auto_duo' : mode;
     const template = custom && /PROMPT:/.test(custom) ? custom : (PROMPT_TEMPLATES[key] || PROMPT_TEMPLATES.auto);
-    const out = await callHelper(settings, PROMPT_SYSTEM, fill(template, vars), 800);
+    if (character?.key !== currentCharacter()?.key || c.chatMetadata !== ctx().chatMetadata) throw new Error('Чат сменился');
+    const imageEvidence = avatar ? '\n' + renderPrompt('avatar_apply', { char: c.name2, appearance: avatar }) : '';
+    const out = await callHelper(settings, PROMPT_SYSTEM, fill(template, vars) + imageEvidence, 800);
     log('image prompt draft', out);
     const frame = mode === 'auto' ? extractFrame(out) : mode;
     let prompt = fixTags(extractPrompt(out));
@@ -99,7 +105,7 @@ export async function buildPrompt(settings, mode, mesId) {
     const nameTag = String(c.name2 || '').trim().toLowerCase();
     if (nameTag && dna && !dna.toLowerCase().includes(nameTag)) prompt = prompt.split(',').map(t => t.trim()).filter(t => t.toLowerCase() !== nameTag).join(', ');
     // The exact Danbooru tag from the character's settings replaces whatever short form the helper wrote.
-    if (exact) prompt = enforceCharTag(prompt, exact);
+    if (exact && frame !== 'scene') prompt = enforceCharTag(prompt, exact);
     // "pov" is never sent (it draws idle hands); a wide shot also loses the viewer's hands.
     prompt = firstPerson(prompt);
     if (frame === 'duo') prompt = prompt.split(',').map(t => t.trim()).filter(t => !/^(pov hands?|faceless (male|female)|solo)$/i.test(t)).join(', ');

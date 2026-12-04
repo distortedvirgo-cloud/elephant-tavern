@@ -1,3 +1,4 @@
+import { sensitivityRows } from './sensitivity.js';
 /*
  * Elephant Game — game mode for Elephant Tavern.
  *
@@ -25,6 +26,7 @@ const $ = (...a) => globalThis.jQuery(...a);
 const MODULE = 'elephant_game';
 const PROMPT_KEY = 'elephant_game';
 const pendingReports = new WeakMap();
+const isOutOfCharacter = text => /^\s*(?:(?:[([]\s*)?(?:ooc|вне роли)\s*(?:[\])]|[:：\-–—])|\(\()/iu.test(text ?? '');
 
 const DEFAULTS = {
     checkCard: true,     // show the card and wait for the tap; off = roll automatically
@@ -122,7 +124,7 @@ function clearNarratorBlock() { setNarratorBlock(''); }
 /** Engine block + the encounter round (when one was just resolved). */
 function fullBlock(state, opts = {}) {
     const name = ctx().name1;
-    const enc = X.encounterBlock(state, name);
+    const enc = opts.omitEncounter ? '' : X.encounterBlock(state, name);
     const gate = opts.privateExchange && !ctx().groupId && privateKnowledge(state, opts.playerText);
     return [E.narratorBlock(state, { userName: name, ...opts }), enc,
         opts.roleplaySpeech === false ? '' : E.roleplaySpeechBlock(state), gate ? PRIVATE_KNOWLEDGE_GATE : '',
@@ -220,6 +222,10 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
 
         const before = stateAt(ui - 1);
         if (before.enc?.status === 'active') {
+            if (isOutOfCharacter(userMsg.extra?.display_text || text)) {
+                setNarratorBlock(fullBlock(before, { ...turnContext, omitEncounter: true }));
+                return;
+            }
             const res = await encounterTurn(before, text, narration);
             if (res.round) journal(res.state, res.round.notes);
             writeSnapshot(ui, { checked: true, state: res.state, encRound: res.round });
@@ -235,7 +241,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
         let verdict = null;
-        if (worthRefereeing(text)) {
+        if (E.status.blockOf(before) !== 'act' && worthRefereeing(text)) {
             setHudBusy(true);
             verdict = await referee(before, narration, text, artifactForReferee(ui));
             setHudBusy(false);
@@ -371,7 +377,14 @@ async function onReply(mesId, reportReady) {
     if (!msg || msg.is_user || msg.is_system) return;
     const ui = lastUserIndex(c.chat.slice(0, mesId + 1));
     const base = stateAt(mesId - 1);
-    const tracker = E.parseTrackerLine(msg.mes);
+    const reply = msg.mes;
+    const swipe = msg.swipe_id;
+    const sameReply = () => isActive() && ctx().chat === c.chat && c.chat[mesId] === msg && msg.mes === reply && msg.swipe_id === swipe;
+    const outgoing = ui >= 0 ? c.chat[ui].mes : '';
+    const visibleReply = String(reply).replace(/<!--[^]*?-->|<[^>]+>/gu, '').trim();
+    const advanceStatuses = /\p{L}/u.test(visibleReply)
+        && !isOutOfCharacter(c.chat[ui]?.extra?.display_text || outgoing) && !isOutOfCharacter(visibleReply);
+    const tracker = E.parseTrackerLine(reply);
     const ss = stageSettings();
     let report = null;
     if (hasHelper(ss)) {
@@ -379,7 +392,7 @@ async function onReply(mesId, reportReady) {
         try {
             const econP = base.econ ? null : fetchEcon(base);
             const out = await callHelper(ss, P.render('tracker_system'),
-                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: ui >= 0 ? c.chat[ui].mes : '', reply: msg.mes, user: c.name1, char: c.name2, memoryState: memoryState() }), 700, { json: true });
+                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: ui >= 0 ? c.chat[ui].mes : '', reply: msg.mes, user: c.name1, char: c.name2, memoryState: memoryState() }), 1600, { json: true, requireComplete: true });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
             report = E.parseJsonLine(out);
@@ -390,13 +403,14 @@ async function onReply(mesId, reportReady) {
         }
     }
     // A swipe may have arrived meanwhile; only write to the message we read.
-    if (c.chat[mesId] !== msg) return;
+    if (!sameReply()) return;
     const voices = globalThis.ElephantCore?.voices;
     if (report && base.enc?.kind === 'combat') report.harm = 0; // the round already dealt it
     if (report && base.enc) report.encounter = null;
     let { state, notes, events } = E.applyReport(base, report, {
         trackerLine: tracker, colors: voices ? name => voices.colorFor(name, { assign: false }) : null,
-        userName: c.name1, playerText: ui >= 0 ? c.chat[ui].mes : '', reply: msg.mes,
+        userName: c.name1, playerText: outgoing, reply,
+        advanceStatuses,
     });
     if (voices) for (const n of Object.values(state.npcs)) voices.adopt(n.name, n.color);
     // an encounter that ended in this reply is archived; an active one waits for its next cards
@@ -406,12 +420,15 @@ async function onReply(mesId, reportReady) {
         state.lastEnc = { variant: finished.variant, partner: finished.partner, status: finished.status, result: finished.result, turn: state.turn };
         state.enc = null;
     }
+    const opening = advanceStatuses ? X.detectEncounter(report?.encounter, visibleReply, base, state, c.name1) : null;
+    if (opening) state = X.startEncounter(state, opening);
     journal(state, notes);
     writeSnapshot(mesId, { state, notes, events });
     reportReady();
     await c.saveChat();
     // Toasts, banners and the HUD change land with the (translated) text, not before it.
     await whenRevealed();
+    if (!sameReply() || c.chat.at(-1) !== msg) return;
     renderHud(state);
     showNotes(notes);
     for (const ev of events) {
@@ -423,13 +440,12 @@ async function onReply(mesId, reportReady) {
     else if (notes.some(n => n.kind === 'stage')) { const st = notes.filter(n => n.kind === 'stage').at(-1); banner(`${E.STAGES[st.stage].icon} ${E.STAGES[st.stage].ru}`, 'gold'); }
 
     if (finished) { renderEnc(null); showEncResult(finished); }
-    else if (state.enc) nextEncCards(mesId, msg.mes);
-    else {
-        renderEnc(null);
-        const sug = report?.encounter;
-        if (sug?.kind === 'nsfw' && sug.by === 'char' && sug.forced) startEncounterFlow('nsfw', sug.partner, null, { forced: true });
-        else if (sug?.kind) offerEncounter(sug, mesId);
-    }
+    else if (opening) {
+        const variant = X.VARIANTS[state.enc.variant];
+        banner(`${variant.icon} ${state.enc.kind === 'nsfw' ? 'Сцена близости' : 'Бой начался'}`, 'gold');
+        void prepareEncounter(state, mesId);
+    } else if (state.enc && advanceStatuses) void nextEncCards(mesId, reply);
+    else renderEnc(state);
     if (!state.enc) maybeOfferQuest(mesId);
     maybeSchedule(mesId);
 
@@ -447,7 +463,6 @@ async function onReply(mesId, reportReady) {
 // ------------------------------------------------------------------ encounters (intimate scenes & fights)
 
 let pendingRound = null; // { text, option, dice } — set by a card tap, consumed by beforeGenerate
-let encSuggestion = null; // { kind, partner, mesId }
 
 function setting() {
     const ch = currentCharacter();
@@ -470,7 +485,7 @@ async function encounterTurn(before, text, narration) {
     if (hasHelper(ss)) {
         setHudBusy(true);
         try {
-            const out = await callHelper(ss, 'You classify moves in a mini-game. Output only JSON.', X.classifyPrompt({ state: before, action: text, narration, user: ctx().name1 }), 200, { json: true });
+            const out = await callHelper(ss, P.render('enc_classify_system'), X.classifyPrompt({ state: before, action: text, narration, user: ctx().name1 }), 200, { json: true });
             option = E.parseJsonLine(out);
         } catch (e) { log('classify failed', e); }
         setHudBusy(false);
@@ -501,15 +516,25 @@ function toastEnc(text, tone = 'info') {
 /** After a reply during an encounter: the partner's next move and four fresh cards. */
 async function nextEncCards(mesId, narration) {
     const ss = stageSettings();
-    renderEnc(stateAt(mesId), { loading: true });
-    if (!hasHelper(ss)) { renderEnc(stateAt(mesId)); return; }
+    const c = ctx();
+    const message = c.chat[mesId];
+    const swipe = message?.swipe_id;
+    const st0 = stateAt(mesId);
+    if (!st0.enc) return;
+    const current = () => {
+        if (!isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
+            || message?.mes !== narration || message?.swipe_id !== swipe) return null;
+        const now = stateAt(mesId);
+        return now.enc?.id === st0.enc.id && now.enc.round === st0.enc.round ? now : null;
+    };
+    if (!current()) return;
+    renderEnc(st0, { loading: hasHelper(ss) });
+    if (!hasHelper(ss)) return;
     try {
-        const st0 = stateAt(mesId);
-        const out = await callHelper(ss, 'You design moves for a mini-game inside a story. Output only JSON.', X.nextPrompt({ state: st0, narration, user: ctx().name1 }), 700, { json: true });
+        const out = await callHelper(ss, P.render('enc_next_system'), X.nextPrompt({ state: st0, narration, user: c.name1 }), 700, { json: true, requireComplete: true });
         const j = E.parseJsonLine(out);
-        if (ctx().chat?.[mesId]?.mes !== narration) return; // swiped meanwhile
-        const st = stateAt(mesId);
-        if (!st.enc) return;
+        const st = current();
+        if (!st || !j) return;
         st.enc.intent = X.cleanIntent(j?.intent) ?? st.enc.intent;
         if (j?.pose_ru) st.enc.pose = String(j.pose_ru).slice(0, 60);
         st.enc.options = X.cleanOptions(j?.options, st.enc.kind);
@@ -518,65 +543,73 @@ async function nextEncCards(mesId, narration) {
             if (!st.enc.participants.some(p => p.name === st.enc.target)) st.enc.target = X.defaultTarget(st.enc);
         }
         writeSnapshot(mesId, { state: st });
-        await ctx().saveChat();
-        renderEnc(st);
+        await c.saveChat();
     } catch (e) {
         log('next cards failed', e);
-        renderEnc(stateAt(mesId));
+    } finally {
+        const now = current();
+        if (now) renderEnc(now);
     }
 }
 
-/** A reply that ends as sex or a fight begins: a chip above the input offers the mini-game. */
-function offerEncounter(sug, mesId) {
-    if (!['nsfw', 'combat'].includes(sug.kind)) return;
-    encSuggestion = { ...sug, mesId };
-    ensureEncDom();
-    const nsfw = sug.kind === 'nsfw';
-    const proposed = nsfw && sug.by === 'char';
-    $('#eg-enc-chip').html(proposed
-        ? `<button class="eg-enc-chip" data-act="enc-start">💗 ${escapeHtml(sug.partner || 'Она')} предлагает… <small>согласиться — сцена по раундам</small></button><button class="eg-enc-chip-x eg-decline" data-act="enc-decline">Отказать</button>`
-        : `<button class="eg-enc-chip" data-act="enc-start">${nsfw ? '💗' : '⚔️'} ${nsfw ? `Сцена близости${sug.partner ? ` с ${escapeHtml(sug.partner)}` : ''}` : `Бой${sug.partner ? `: ${escapeHtml(sug.partner)}` : ''}`} <small>играть по раундам</small></button><button class="eg-enc-chip-x" data-act="enc-dismiss">✕</button>`).addClass('eg-show');
-    if (S().juice) haptic('tick');
-}
-
-function clearEncChip() { $('#eg-enc-chip').removeClass('eg-show').empty(); encSuggestion = null; }
-
-/** Sets up an encounter: the helper picks the variation, her hidden tastes and the first cards. */
-async function startEncounterFlow(kind, partner, variant = null, { forced = false } = {}) {
+/** Fill round zero without blocking a player who already wants to act. */
+async function prepareEncounter(state, idx, { variant = null, identifyPartner = false } = {}) {
     const c = ctx();
     const ss = stageSettings();
-    const chat = c.chat ?? [];
-    const idx = chat.length - 1;
-    if (idx < 0) return;
-    clearEncChip();
-    let st = currentState();
-    if (st.enc?.status === 'active') { renderEnc(st); return; }
-    const who = partner || (kind === 'nsfw' ? (Object.values(st.npcs).find(n => n.present)?.name || c.name2) : '');
-    renderEnc({ enc: { kind, variant: variant || (kind === 'nsfw' ? 'duet' : 'fight'), partner: who, bars: {}, options: [], status: 'active', round: 0, title_ru: 'Готовлю сцену…' } }, { loading: true });
-    let setup = {};
-    if (hasHelper(ss)) {
-        try {
-            const ch = currentCharacter();
-            const out = await callHelper(ss, 'You set up a mini-game inside a story. Output only JSON.', X.startPrompt({ state: st, kind, partner: who, narration: chat[idx]?.mes || '', card: `${ch?.description || ''}\n${ch?.personality || ''}`, user: c.name1, char: c.name2, forced }), 1400, { json: true });
-            setup = E.parseJsonLine(out) || {};
-        } catch (e) { log('encounter setup failed', e); }
+    const message = c.chat[idx];
+    const narration = message?.mes;
+    const swipe = message?.swipe_id;
+    const current = ({ starting = false } = {}) => {
+        if (!isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
+            || message?.mes !== narration || message?.swipe_id !== swipe) return null;
+        const now = stateAt(idx);
+        if (now.enc?.id !== state.enc.id || now.enc.round !== 0 || (starting && now.enc.variant !== state.enc.variant)) return null;
+        return now;
+    };
+    renderEnc(state, { loading: hasHelper(ss) });
+    if (!hasHelper(ss)) return;
+    try {
+        const { kind, partner, forced } = state.enc;
+        const ch = currentCharacter();
+        const out = await callHelper(ss, P.render('enc_start_system'),
+            X.startPrompt({ state: { ...state, enc: null }, kind, partner, narration: narration || '', card: `${ch?.description || ''}\n${ch?.personality || ''}`, user: c.name1, char: c.name2, forced }),
+            1400, { json: true, requireComplete: true });
+        const now = current({ starting: true });
+        const setup = E.parseJsonLine(out);
+        if (!now || !setup) return;
+        const versions = kind === 'nsfw' ? X.NSFW_VARIANTS : X.COMBAT_VARIANTS;
+        const next = X.startEncounter(now, {
+            kind, variant: variant || (versions.includes(setup.variant) ? setup.variant : now.enc.variant),
+            partner: identifyPartner ? setup.partner || partner : partner,
+            power: setup.power, role: setup.role, prefs: setup.prefs, title_ru: setup.title_ru,
+            forced, pose_ru: setup.pose_ru, intent: setup.intent, options: setup.options, participants: setup.participants,
+        });
+        next.enc.id = now.enc.id;
+        writeSnapshot(idx, { state: next });
+        await c.saveChat();
+    } catch (error) {
+        log('encounter setup failed', error);
+    } finally {
+        const now = current();
+        if (now) renderEnc(now);
     }
-    st = currentState();
-    const vs = kind === 'nsfw' ? X.NSFW_VARIANTS : X.COMBAT_VARIANTS;
-    const next = X.startEncounter(st, {
-        kind,
-        variant: variant || (vs.includes(setup.variant) ? setup.variant : vs[0]),
-        partner: setup.partner || who,
-        power: setup.power, role: setup.role, prefs: setup.prefs, title_ru: setup.title_ru, forced, pose_ru: setup.pose_ru,
-        intent: setup.intent, options: setup.options, participants: setup.participants,
-    });
+}
+
+/** Manual start remains available from the game menu. */
+async function startEncounterFlow(kind, partner, variant = null, { forced = false } = {}) {
+    const c = ctx();
+    const idx = (c.chat?.length ?? 0) - 1;
+    if (idx < 0 || !isActive()) return;
+    const state = currentState();
+    if (state.enc?.status === 'active') { renderEnc(state); return; }
+    const who = partner || (kind === 'nsfw' ? (Object.values(state.npcs).find(n => n.present)?.name || c.name2) : '');
+    const next = X.startEncounter(state, { kind, partner: who, variant, forced });
     writeSnapshot(idx, { state: next });
-    await c.saveChat();
     renderHud(next);
-    renderEnc(next);
-    if (!next.enc.options.length) nextEncCards(idx, chat[idx]?.mes || '');
-    const v = X.VARIANTS[next.enc.variant];
-    banner(forced ? `${v.icon} Она не спрашивает` : `${v.icon} ${v.ru}`, forced ? 'bad' : 'gold');
+    await c.saveChat();
+    if (ctx().chat === c.chat && c.chat.length - 1 === idx && currentState().enc?.id === next.enc.id) {
+        await prepareEncounter(next, idx, { variant, identifyPartner: true });
+    }
 }
 
 async function endEncounter() {
@@ -593,14 +626,7 @@ async function endEncounter() {
 
 function ensureEncDom() {
     if (document.getElementById('eg-enc')) return;
-    $('#form_sheld').prepend('<div id="eg-enc-chip"></div><section id="eg-enc" aria-live="polite"></section>');
-    $('#eg-enc-chip').on('click', '[data-act="enc-start"]', () => { const s0 = encSuggestion; if (s0) startEncounterFlow(s0.kind, s0.partner); })
-        .on('click', '[data-act="enc-dismiss"]', clearEncChip)
-        .on('click', '[data-act="enc-decline"]', () => {
-            clearEncChip();
-            const $ta = $('#send_textarea');
-            if (!$ta.val()) $ta.val('*I gently stop her.* "Not tonight."').trigger('input').trigger('focus');
-        });
+    $('#form_sheld').prepend('<section id="eg-enc" aria-live="polite"></section>');
     $('#eg-enc').on('click', '[data-act="enc-end"]', endEncounter)
         .on('click', '[data-act="enc-details"]', function () {
             const expanded = this.getAttribute('aria-pressed') !== 'true';
@@ -672,7 +698,6 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
     const enc = st?.enc;
     document.body.classList.toggle('eg-in-enc', Boolean(enc));
     if (!enc || !isActive()) { $p.removeAttr('data-dealt').removeClass('eg-show').empty(); return; }
-    clearEncChip();
     const v = X.VARIANTS[enc.variant];
     const B = { ...enc.bars };
     if (v.bars.includes('harm')) B.harm = 3 - (st.harm ?? 0);
@@ -686,13 +711,13 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
     const chip = (p) => `<button class="eg-tgt${p.name === enc.target ? ' eg-on' : ''}${p.bar <= 0 && p.side !== 'partner' ? ' eg-down' : ''}" data-tgt="${escapeHtml(p.name)}">${p.side === 'ally' ? '🛡' : p.side === 'partner' ? '💗' : '👹'} ${escapeHtml(p.name)}${E.status.listOf(p).map(x => ` <em class="eg-cond">${E.status.STATUSES[x.id].icon}${x.left}</em>`).join('')} <i class="eg-tgt-bar"><b style="width:${Math.max(0, Math.min(100, p.side === 'ally' ? p.bar : p.bar))}%"></b></i></button>`;
     const targets = enc.status === 'active' ? `<div class="eg-tgts"><span>🎯</span>${P.map(chip).join('')}<button class="eg-tgt eg-tgt-add" data-act="tgt-add" aria-label="Добавить цель">+</button></div>` : '';
     const topBars = (v.bars.filter(k => B[k] != null).slice(0, 2)).map(k => { const b = X.BARS[k]; const mn = b.min ?? 0, mx = b.max ?? 100; return `<i class="eg-thin eg-eb-${k}" title="${b.ru}"><b style="width:${Math.max(0, Math.min(100, Math.round((B[k] - mn) / (mx - mn) * 100)))}%"></b></i>`; }).join('');
-    const waiting = loading || (!enc.options?.length && enc.status === 'active');
+    const waiting = loading || Boolean(resolved);
     const dealKey = enc.id + '/' + enc.round;
     const dealCards = !waiting && !min && gameMotion() && $p[0].dataset.dealt !== dealKey;
     $p.attr('data-kind', enc.kind).toggleClass('eg-motion', gameMotion());
     const cards = waiting
         ? `<div class="eg-enc-wait"><i class="fa-solid fa-dice fa-spin"></i> ${resolved ? 'Раунд разыгран — ждём ответ…' : enc.round ? 'Готовлю следующий ход…' : 'Готовлю сцену…'}</div>`
-        : enc.options.map((o, i) => {
+        : (enc.options ?? []).map((o, i) => {
             const set = X.optionSetup(st, o, { focus: encFocus });
             const pct = Math.round(set.odds.atLeastSuccess * 100);
             const fx = X.previewOption(st, o);
@@ -722,7 +747,7 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
         ${enc.pose ? `<div class="eg-pose">${enc.kind === 'nsfw' ? '🌀' : '📍'} ${escapeHtml(enc.pose)}</div>` : ''}
         ${enc.forced ? `<div class="eg-forced">⚠️ ${escapeHtml(enc.partner)} не спрашивает${enc.escape ? ' · ты почти вырвался' : ' · вырваться: 2 удачных рывка'}</div>` : ''}
         ${enc.intent && !loading ? `<div class="eg-intent">${enc.kind === 'nsfw' ? '💭' : '⚠️'} <b>${escapeHtml(enc.intent.who || enc.partner)}:</b> ${escapeHtml(enc.intent.ru)}</div>` : ''}
-        ${E.status.listOf(st).length ? `<div class="eg-forced">${E.status.chips(st).map(c => `${c.icon} ${c.ru} (${c.left})`).join(' · ')} — ${escapeHtml((E.status.chips(st).find(c => E.status.STATUSES[c.id].block) || E.status.chips(st)[0]).cure)}</div>` : ''}
+        ${statusPanel(st)}
         ${enc.edge && !waiting ? `<div class="eg-edge-line">⚡ Преимущество: следующий ${enc.kind === 'nsfw' ? 'шаг' : 'удар'} легче и в полтора раза сильнее</div>` : ''}
         ${waiting ? '' : targets}
         <div class="eg-ecards">${cards}</div>
@@ -937,18 +962,37 @@ function ensureHud() {
 
 const WEATHER_ICON = { clear: '☀️', rain: '🌧️', storm: '⛈️', snow: '❄️', fog: '🌫️', ash: '🌋' };
 
-function clockSvg(c, size = 18) {
-    const r = size / 2 - 2;
-    const cx = size / 2;
-    const segs = [];
-    for (let i = 0; i < c.size; i++) {
-        const a0 = (i / c.size) * Math.PI * 2 - Math.PI / 2;
-        const a1 = ((i + 1) / c.size) * Math.PI * 2 - Math.PI / 2;
-        const x0 = cx + r * Math.cos(a0), y0 = cx + r * Math.sin(a0);
-        const x1 = cx + r * Math.cos(a1), y1 = cx + r * Math.sin(a1);
-        segs.push(`<path d="M${cx},${cx} L${x0.toFixed(2)},${y0.toFixed(2)} A${r},${r} 0 0 1 ${x1.toFixed(2)},${y1.toFixed(2)} Z" class="${i < c.filled ? 'on' : ''}"/>`);
-    }
-    return `<svg class="eg-clock eg-clock-${c.kind}" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${segs.join('')}<circle cx="${cx}" cy="${cx}" r="${r}" class="rim"/></svg>`;
+function clockProgress(c) {
+    const kind = c.kind === 'threat' ? 'Угроза' : 'Цель';
+    return `<span class="eg-clock-track eg-clock-track-${c.kind}" role="img" aria-label="${kind} · ${c.filled} из ${c.size}">${Array.from({ length: c.size }, (_, i) => `<i class="${i < c.filled ? 'on' : ''}"></i>`).join('')}</span>`;
+}
+
+function statusHolder(state, name) {
+    const npc = E.resolveNpc(state, name);
+    return state.enc?.participants?.find(participant => E.sameName(participant.name, name)
+        || (npc && E.resolveNpc(state, participant.name) === npc)) ?? npc;
+}
+
+function statusIcons(holder) {
+    const entries = E.status.chips(holder);
+    const icons = entries.slice(0, 3).map(condition => {
+        const label = `${condition.name} · ${E.status.turnLabel(condition.left)}`;
+        return `<span class="eg-condition-icon" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${condition.icon}</span>`;
+    }).join('');
+    const extra = entries.length - 3;
+    return icons + (extra > 0 ? `<span class="eg-condition-icon" aria-label="Ещё состояний: ${extra}">+${extra}</span>` : '');
+}
+
+function statusPanel(holder) {
+    const entries = E.status.chips(holder);
+    if (!entries.length) return '';
+    return `<section class="eg-conditions" aria-label="Состояния"><h4>Состояния</h4>${entries.map(condition => `
+        <article class="eg-condition">
+            <span class="eg-condition-icon" aria-hidden="true">${condition.icon}</span>
+            <div class="eg-condition-copy"><b>${escapeHtml(condition.name)}</b><p>${escapeHtml(condition.effect)}</p></div>
+            <strong>${E.status.turnLabel(condition.left)}</strong>
+            <div class="eg-condition-progress" aria-hidden="true"><i style="width:${100 * condition.left / condition.duration}%"></i></div>
+        </article>`).join('')}</section>`;
 }
 
 function pips(n, max, cls) {
@@ -959,7 +1003,18 @@ function pips(n, max, cls) {
 
 function renderHud(state = currentState()) {
     const hud = document.getElementById('eg-hud');
-    if (!isActive()) { hud?.remove(); document.body.classList.remove('eg-active'); return; }
+    const header = document.querySelector('#et-header .et-condition-chips');
+    if (!isActive()) {
+        hud?.remove();
+        if (header) header.replaceChildren();
+        document.body.classList.remove('eg-active');
+        return;
+    }
+    const character = currentCharacter();
+    if (header) header.innerHTML = character && !character.group ? statusIcons(statusHolder(state, character.name)) : '';
+    const sheet = document.querySelector('#eg-card.eg-open [data-status-details]');
+    if (sheet) sheet.innerHTML = statusPanel(statusHolder(state, sheet.dataset.statusDetails));
+
     ensureHud();
     document.body.classList.add('eg-active');
     const $h = $('#eg-hud');
@@ -971,7 +1026,7 @@ function renderHud(state = currentState()) {
     $h.find('.eg-harm').html(`<b class="eg-lbl">♥</b>${pips(3 - state.harm, 3, 'eg-pip eg-pip-hp')}`).attr('title', E.HARM[state.harm].ru);
     $h.find('.eg-stress').html(`<b class="eg-lbl">⚡</b>${pips(E.energyOf(state), E.STRESS_MAX, 'eg-pip eg-pip-st')}`);
     const clocks = state.clocks.filter(c => c.filled < c.size).sort((a, b) => (b.kind === 'threat') - (a.kind === 'threat') || b.filled / b.size - a.filled / a.size).slice(0, 2);
-    $h.find('.eg-clocks').html(clocks.map(c => `<span class="eg-hud-clock">${clockSvg(c)}<span>${escapeHtml(c.name)}</span></span>`).join(''));
+    $h.find('.eg-clocks').html(clocks.map(c => `<span class="eg-hud-clock">${clockProgress(c)}<span>${escapeHtml(c.name)}</span></span>`).join(''));
     $h.toggleClass('eg-lowhp', state.harm >= 2);
     $h.find('.eg-lvlup').remove();
     if (state.unspent > 0 || E.perkPicks(state) > 0) $h.find('.eg-hud-stats .eg-spacer').after(`<span class="eg-lvlup">⬆ ${E.perkPicks(state) > 0 ? 'перк' : 'навык'}</span>`);
@@ -1151,7 +1206,7 @@ function noteLines(notes = [], state = null) {
             case 'enc_peak': out.push({ text: `💦 ${n.name}: пик${n.n > 1 ? ` ×${n.n}` : ''}!`, tone: 'gold' }); break;
             case 'enc_you_peak': out.push({ text: '🔥 Ты не сдержался', tone: 'warn' }); break;
             case 'status': { const d = E.status.STATUSES[n.id]; out.push({ text: `${d?.icon || '✨'} ${n.name || 'Ты'}: ${n.name ? d?.noun : d?.ru}`, sub: d ? `${d.cure} · ${n.left || d.left} ход.` : '', tone: 'bad' }); break; }
-            case 'status_end': { const d = E.status.STATUSES[n.id]; out.push({ text: n.name ? `🔓 ${n.name}: ${d?.noun} прошло` : `🔓 Ты больше не ${d?.ru}`, tone: 'good' }); break; }
+            case 'status_end': { const d = E.status.STATUSES[n.id]; out.push({ text: `🔓 ${n.name || 'Ты'} · ${d?.noun || 'состояние'} завершено`, tone: 'good' }); break; }
             case 'helpless': { const d = E.status.STATUSES[n.id]; out.push({ text: `${d?.icon || '⛓'} ${n.name} не может действовать`, sub: d?.noun || '', tone: 'good' }); break; }
             case 'molest': out.push({ text: `🫳 Враг распускает руки: ${n.name}`, tone: 'warn' }); break;
             case 'ally_hit': out.push({ text: `💢 ${n.name}: доверие −5`, tone: 'bad' }); break;
@@ -1351,6 +1406,19 @@ function ladderHtml(n, state) {
 
 let cardScope = 'you'; // you | all | others
 
+function sensitivityPanel(holder) {
+    const rows = sensitivityRows(holder);
+    if (!rows.length) return '';
+    return `<section class="eg-sensitivity" aria-label="Чувствительность">
+        <h4 class="eg-h">Чувствительность</h4>
+        ${rows.map(({ name, level, max }) => `<div class="eg-sensitivity-zone">
+            <b>${escapeHtml(name)}</b>
+            <span class="eg-sensitivity-bar" aria-hidden="true">${Array.from({ length: max }, (_, i) => `<i class="${i < level ? 'on' : ''}"></i>`).join('')}</span>
+            <span aria-label="Уровень ${level} из ${max}">${level}/${max}</span>
+        </div>`).join('')}
+    </section>`;
+}
+
 function cardHtml(state, name) {
     const raw = findNpc(state, name);
     const ch = currentCharacter();
@@ -1402,12 +1470,14 @@ function cardHtml(state, name) {
         </div>
         ${act ? `<div class="eg-now">🕐 Сейчас по распорядку: <b>${escapeHtml(act.doing_ru || act.doing_en)}</b>${act.where_ru ? ` · ${escapeHtml(act.where_ru)}` : ''} <small>до ${act.to}</small></div>` : ''}
         ${knows.length ? `<div class="eg-knows">💔 Знает про тебя и: ${knows.map(([key, st]) => `<b>${escapeHtml(state.npcs[key].name)}</b> (${E.STAGES[st].ru.toLowerCase()})`).join(', ')}</div>` : ''}
+        <div data-status-details="${escapeHtml(n.name)}">${statusPanel(statusHolder(state, n.name))}</div>
         <h4 class="eg-h eg-h-love">💗 Отношения</h4>
         <div class="eg2-sec eg3-pad">
             ${bar('Доверие', '🛡', n.trust, { min: -100, cls: 'eg-c-trust' })}
             ${bar('Привязанность', '💞', n.affection, { cls: 'eg-c-aff' })}
             ${bar('Влечение', '💘', n.attraction, { cls: 'eg-c-attr' })}
         </div>
+        ${state.eroge ? sensitivityPanel(n) : ''}
         <h4 class="eg-h eg-h-love">🪜 Ступени близости</h4>
         <div class="eg2-sec eg3-pad">${ladderHtml(n, state)}</div>
         <h4 class="eg-h eg-h-nsfw">🔞 Близость</h4>
@@ -1556,7 +1626,7 @@ function heroHtml(s) {
             <button class="eg2-stat" data-hint="st"><small>Силы</small><b>${s.spent ? 'Выдохся' : `${E.energyOf(s)} из ${E.STRESS_MAX}`}</b><span>${pips(E.energyOf(s), E.STRESS_MAX, 'eg-pip eg-pip-st')}</span></button>
             <button class="eg2-stat" data-hint="mn"><small>Деньги</small><b>${escapeHtml(s.currency)} ${s.money}</b><span class="eg-muted">${s.ledger?.length ? `${s.ledger.at(-1).amount > 0 ? '+' : '−'}${Math.abs(s.ledger.at(-1).amount)} недавно` : 'что это?'}</span></button>
         </div>
-        ${E.status.listOf(s).length ? `<div class="eg2-pills">${E.status.chips(s).map(c => `<span class="eg2-pill eg2-pill-bad">${c.icon} ${c.ru} · ${c.left} ход. · ${escapeHtml(c.cure)}</span>`).join('')}</div>` : ''}
+        ${statusPanel(s)}
         ${Object.entries(hints).map(([k, t]) => `<p class="eg2-hint" data-for="${k}" hidden>${t}</p>`).join('')}
         <div class="eg-enc-start">${s.enc ? '<span class="eg-muted">Идёт сцена — панель над полем ввода</span>' : '<button class="eg-btn eg-btn-soft" data-enc="nsfw">💗 Сцена близости</button><button class="eg-btn eg-btn-soft" data-enc="combat">⚔️ Бой</button>'}</div>
         <h4 class="eg-h">Навыки <small>от 0 до ${E.SKILL_MAX}, очко за уровень</small></h4>
@@ -1581,7 +1651,7 @@ function peopleHtml(s) {
         <button class="eg2-npc" style="--c:#${n.color}" data-card="${escapeHtml(n.name)}">
             <span class="eg2-ava">${escapeHtml(n.name.slice(0, 1).toUpperCase())}</span>
             <span class="eg2-npc-main">
-                <span class="eg2-npc-head"><b>${escapeHtml(n.name)}</b>${n.present ? '<span class="eg-here">рядом</span>' : ''}</span>
+                <span class="eg2-npc-head"><b>${escapeHtml(n.name)}</b>${n.present ? '<span class="eg-here">рядом</span>' : ''}${statusIcons(statusHolder(s, n.name))}</span>
                 <span class="eg2-npc-sub">${E.STAGES[n.stage].icon} ${escapeHtml(E.loveStatus(n))} · ${E.tierOf(n.trust).ru.toLowerCase()}${n.lust >= 40 ? ' · 🔥 возбуждена' : ''}</span>
                 <span class="eg2-mbars">${mini('🛡', n.trust)}${mini('💞', n.affection)}${mini('💘', n.attraction)}</span>
                 ${last ? `<small class="eg2-npc-last">📔 ${escapeHtml(last.ru)}</small>` : ''}
@@ -1640,7 +1710,7 @@ function goalsHtml(s) {
         <h4 class="eg-h">🎯 Цели</h4>
         ${active.length ? `<div class="eg2-sec eg2-sec-list">${active.map(g => { const o = g.offer && (s.offers || []).find(x => x.id === g.offer); return `<div class="eg2-goal"><i>◆</i><div><b>${escapeHtml(g.title)}</b>${o ? `<div class="eg2-pills">${reward(o)}</div>` : '<small class="eg-muted">своя цель · +4 опыта</small>'}</div></div>`; }).join('')}</div>` : '<div class="eg2-empty"><i>🎯</i><b>Целей пока нет</b><small>Цель появляется, когда ты в истории ясно берёшься за дело: «найду её брата», «выиграю турнир».</small></div>'}
         <h4 class="eg-h">⏳ Часы <small>что надвигается и что продвигается</small></h4>
-        ${clocks.length ? `<div class="eg2-sec eg2-sec-list">${clocks.map(c => `<div class="eg-clock-row">${clockSvg(c, 38)}<div><b>${escapeHtml(c.name)}</b><small>${c.kind === 'threat' ? 'угроза: когда заполнится — случится' : 'прогресс: когда заполнится — достигнуто'} · ${c.filled} из ${c.size}</small></div></div>`).join('')}</div>` : '<p class="eg-muted eg-small">Сейчас ничего не тикает. Часы появляются от рискованных бросков (угроза растёт при провале) и от долгих дел.</p>'}
+        ${clocks.length ? `<div class="eg2-sec eg2-sec-list">${clocks.map(c => `<div class="eg-clock-row">${clockProgress(c)}<div><b>${escapeHtml(c.name)}</b><small>${c.kind === 'threat' ? 'угроза: когда заполнится — случится' : 'прогресс: когда заполнится — достигнуто'} · ${c.filled} из ${c.size}</small></div></div>`).join('')}</div>` : '<p class="eg-muted eg-small">Сейчас ничего не тикает. Часы появляются от рискованных бросков (угроза растёт при провале) и от долгих дел.</p>'}
         ${closed.length ? `<h4 class="eg-h">Завершено</h4><div class="eg2-sec eg2-sec-list">${closed.map(g => `<div class="eg2-goal eg-goal-${g.status}"><i>${g.status === 'done' ? '✔' : '✖'}</i><div><b>${escapeHtml(g.title)}</b></div></div>`).join('')}</div>` : ''}`;
 }
 

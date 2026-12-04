@@ -39,7 +39,7 @@ function nanoKey(request) {
 
 async function callNano(key, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), body.max_tokens > 8192 ? TIMEOUT_MS * 2 : TIMEOUT_MS);
     try {
         const res = await fetch(`${NANOGPT}/chat/completions`, {
             method: 'POST',
@@ -84,10 +84,34 @@ router.post('/complete', async (request, response) => {
             return response.status(400).json({ error: 'bad-request' });
         }
 
+        let visualParts = 0;
+        const normalized = [];
+        for (const message of messages) {
+            if (!message || typeof message !== 'object') return response.status(400).json({ error: 'bad-message' });
+            const role = String(message.role || 'user');
+            let content = String(message.content ?? '');
+            if (Array.isArray(message.content)) {
+                if (role !== 'user' || message.content.length > 3) return response.status(400).json({ error: 'bad-multimodal-message' });
+                content = [];
+                for (const part of message.content) {
+                    if (part?.type === 'text' && typeof part.text === 'string') {
+                        content.push({ type: 'text', text: part.text });
+                    } else if (part?.type === 'image_url' && typeof part.image_url?.url === 'string'
+                        && part.image_url.url.length <= 1_000_000
+                        && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url.url)
+                        && visualParts++ === 0) {
+                        content.push({ type: 'image_url', image_url: { url: part.image_url.url } });
+                    } else {
+                        return response.status(400).json({ error: 'bad-multimodal-part' });
+                    }
+                }
+            }
+            normalized.push({ role, content });
+        }
         const body = {
             model: String(model),
-            messages: messages.map(m => ({ role: String(m.role || 'user'), content: String(m.content ?? '') })),
-            max_tokens: Math.max(16, Math.min(8192, Number(max_tokens) || 400)),
+            messages: normalized,
+            max_tokens: Math.max(16, Math.min(16_384, Math.trunc(Number(max_tokens)) || 400)),
             temperature: Math.max(0, Math.min(2, Number(temperature) || 0)),
             stream: false,
         };
@@ -100,7 +124,7 @@ router.post('/complete', async (request, response) => {
             result = await callNano(key, body);
         }
         if (!result.ok) {
-            const message = result.data?.error?.message || result.text?.slice(0, 300) || `HTTP ${result.status}`;
+            const message = visualParts ? `Image input rejected (HTTP ${result.status})` : result.data?.error?.message || result.text?.slice(0, 300) || `HTTP ${result.status}`;
             console.warn('[Elephant Core] helper call failed:', result.status, message);
             return response.status(502).json({ error: 'upstream', status: result.status, message });
         }

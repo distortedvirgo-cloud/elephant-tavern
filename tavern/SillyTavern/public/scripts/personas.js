@@ -1541,12 +1541,14 @@ function getPersonaTemporaryLockInfo() {
  * @returns {Promise<boolean>} - A promise that resolves to a boolean indicating whether a persona was selected
  */
 async function loadPersonaForCurrentChat({ doRender = false } = {}) {
-    const currentChatId = getCurrentChatId();
+    const key = () => JSON.stringify([selected_group, characters[Number(this_chid)]?.avatar, getCurrentChatId()]);
+    const currentChatId = key();
     if (currentChatId === personaLastLoadedChatId) return;
     personaLastLoadedChatId = currentChatId;
 
     // Cache persona list to check if they exist
     const userAvatars = await getUserAvatars(doRender);
+    if (key() !== currentChatId) return false;
 
     // Check if the user avatar is set and exists in the list of user avatars
     if (userAvatars.length && !userAvatars.includes(user_avatar)) {
@@ -1560,16 +1562,23 @@ async function loadPersonaForCurrentChat({ doRender = false } = {}) {
     /** @type {'chat' | 'character' | 'default' | null} */
     let connectType = null;
 
+    const card = getCurrentConnectionObj();
+    const scopedElsewhere = id => {
+        const owner = power_user.persona_descriptions[id]?.elephantCard;
+        return Boolean(owner && (card?.type !== 'character' || card.id !== owner));
+    };
+
     // If persona is locked in chat metadata, select it
     if (chat_metadata.persona) {
         console.log(`Using locked persona ${chat_metadata.persona}`);
         chatPersona = chat_metadata.persona;
 
         // Verify it exists
-        if (!userAvatars.includes(chatPersona)) {
+        if (!userAvatars.includes(chatPersona) || scopedElsewhere(chatPersona)) {
             console.warn('Chat-locked persona avatar not found, unlocking persona');
             delete chat_metadata.persona;
             saveSettingsDebounced();
+            saveMetadataDebounced();
             chatPersona = '';
         }
         if (chatPersona) connectType = 'chat';
@@ -1623,7 +1632,7 @@ async function loadPersonaForCurrentChat({ doRender = false } = {}) {
     }
 
     // Last check if default persona is set, select it
-    if (!chatPersona && power_user.default_persona) {
+    if (!chatPersona && power_user.default_persona && !scopedElsewhere(power_user.default_persona)) {
         console.log(`Using default persona ${power_user.default_persona}`);
         chatPersona = power_user.default_persona;
 
@@ -1643,6 +1652,18 @@ async function loadPersonaForCurrentChat({ doRender = false } = {}) {
         saveSettingsDebounced();
     }
 
+    if (!chatPersona) {
+        const previous = power_user.persona_descriptions[user_avatar];
+        if (previous?.elephantCard || previous?.connections?.length) {
+            chatPersona = userAvatars.find(id => {
+                const description = power_user.persona_descriptions[id];
+                return !description?.elephantCard && !description?.connections?.length;
+            }) || '';
+            if (chatPersona) connectType = 'default';
+        }
+    }
+
+    if (key() !== currentChatId) return false;
     // Persona avatar found, select it
     if (chatPersona && user_avatar !== chatPersona) {
         const willAutoLock = power_user.persona_auto_lock && user_avatar !== chat_metadata.persona;

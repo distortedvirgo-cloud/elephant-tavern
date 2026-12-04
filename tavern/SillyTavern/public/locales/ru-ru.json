@@ -177,6 +177,8 @@
     "Generate only one line per request": "Генерировать одну строку на запрос",
     "Misc. Settings": "Доп. настройки",
     "Auto-Continue": "Авто-продолжение",
+    "Minimum reply words": "Минимум слов в ответе",
+    "Short replies can use up to four additional requests. 0 disables the word target.": "Для короткого ответа возможны до четырёх дополнительных запросов. 0 отключает минимум по словам.",
     "Collapse Consecutive Newlines": "Сворачивать неск. новых строк в одну",
     "Allow for Chat Completion APIs": "Разрешить для Chat Completion API",
     "Target length (tokens)": "Целевая длина (в токенах)",
