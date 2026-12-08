@@ -1,3 +1,4 @@
+import { characterSpeechRule } from '../forge/speech.js';
 /*
  * Elephant Core — Director: the character plots, the narrator writes.
  *
@@ -120,7 +121,7 @@ async function plan(ui) {
         mode: S().mode,
         turn: ui,
     });
-    const system = DIRECTOR_SYSTEM.replaceAll('{{char}}', ch.name);
+    const system = [DIRECTOR_SYSTEM, characterSpeechRule(rawCharacter())].filter(Boolean).join('\n').replaceAll('{{char}}', () => ch.name);
     const out = await withTimeout(callHelper(helperSettings(), system, input, 500, { json: true }), TIMEOUT_MS);
     return parsePlan(out);
 }
