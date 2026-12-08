@@ -161,13 +161,12 @@ Setting: {{setting}}. Currency: {{currency}}. {{user}} carries {{money}} right n
 {{format}}` },
     econ_format: { group: 'world', title: "Формат ответа", desc: "", locked: true, parent: "econ",
         text: `Reply with ONE line of JSON: {"meal":int (price of a simple meal),"day_wage":int (pay for a day of ordinary work)}` },
-    quest: { group: 'world', title: "Побочные задания", desc: "Время от времени придумывает задание, которое мир предлагает герою, и награду за него.",
-        text: `Invent ONE side quest the world offers {{user}} in an interactive story, small and concrete (an errand, a favour, a mystery, a job, a rescue, a delivery, a rumour to chase), fitting the setting and the current situation, solvable in a few scenes.
-Setting: {{setting}}. Time: {{time}}. Location: {{location}}. Known characters: {{npcs}}. {{user}}'s current goals: {{goals}}. Level {{level}}. Money: {{money}} {{currency}}. Price scale: {{scale}}.
-The reward is concrete and comes from the giver: reward_money is what they pay on completion (0 for a pure favour; otherwise between half a day's wage and five days' wages by the price scale, more only for real danger). Paid jobs, deliveries and bounties are welcome when {{user}} is short of money.
-{{format}}` },
+    quest: { group: 'world', title: "Побочные задания", desc: "Распознаёт уместное необязательное предложение, уже показанное в сцене.",
+        text: `Recognize one small, concrete, genuinely optional task already made available to {{user}} in the latest scene. Its offer must be natural right now and the main story must work exactly as well if it is ignored. Prefer no offer to interrupting the scene.
+Setting: {{setting}}. Time: {{time}}. Location: {{location}}. Characters present: {{npcs}}. {{user}}'s current goals: {{goals}}. Level {{level}}. Money: {{money}} {{currency}}. Price scale: {{scale}}.
+Use only established payment terms (zero if there is no clear payment). The game awards XP only on completion.` },
     quest_format: { group: 'world', title: "Формат ответа", desc: "", locked: true, parent: "quest",
-        text: `Reply with ONE line of JSON: {"title_ru":"короткое название задания","giver":"who offers it (a known character or a new minor one)","hook_en":"how it shows up in the story: 1-2 sentences for the narrator","reward_money":int,"reward_xp":3-8,"reward_ru":"награда словами, коротко"}` },
+        text: `Reply with one JSON object: {"offer":null} or {"offer":{"key":"short canonical objective and target", "title_ru":"короткое название", "summary_ru":"что предлагают, без обещания от лица игрока", "giver":"established giver or empty", "evidence":"exact supplied cue, verbatim", "hook_en":"one sentence describing the established optional task", "reward_money":0, "reward_xp":4, "reward_ru":""}}.` },
     schedule: { group: 'world', title: "Распорядок дня персонажа", desc: "Один раз на персонажа пишет его обычный день: где он и чем занят по часам.",
         text: `Write a believable daily routine for {{name}}{{card}}. Setting: {{setting}}{{era}}.
 Cover the whole day (sleep included) for weekdays and weekend if they differ, 4-8 blocks. busy = true when they are working or tied up and can't just drop it.
