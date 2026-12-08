@@ -267,6 +267,7 @@ export function cleanIntent(i) {
         power: clamp(Math.round(Number(i.power) || 1), 1, 3),
         tags: (Array.isArray(i.tags) ? i.tags : []).map(String).filter(x => TAG_IDS.includes(x)).slice(0, 3),
         inflict: ST.statusId(i.inflict) || '',
+        inflict_turns: ST.modelDuration(i.inflict_turns),
         target: String(i.target || '').slice(0, 40),
     };
 }
@@ -298,6 +299,7 @@ export function cleanOptions(list, kind = 'nsfw') {
         item: String(o?.item || '').slice(0, 40),
         say: Boolean(o?.say) || /^[«"„]/.test(String(o?.ru || '').trim()),
         inflict: ST.statusId(o?.inflict) || '',
+        inflict_turns: ST.modelDuration(o?.inflict_turns),
     })).filter(o => o.en);
 }
 
@@ -314,8 +316,8 @@ export function heroBlocked(s, enc, option) {
     const k = option.kind;
     const allowed = b === 'act' ? ['defend', 'resist', 'defy'] : b === 'move' ? ['defend', 'resist', 'defy', 'talk', 'please', 'obey'] : ['defend', 'resist', 'defy', 'talk', 'trick', 'flee', 'item', 'please', 'obey', 'redirect', 'act'];
     if (allowed.includes(k) && !(b === 'attack' && k === 'attack')) return '';
-    const st = ST.listOf(s).find(x => ST.STATUSES[x.id].block === b);
-    return ST.STATUSES[st.id].ru;
+    const st = ST.listOf(s).find(x => ST.definition(x)?.block === b);
+    return ST.definition(st)?.ru ?? '';
 }
 /** The fighter behind the announced move. */
 function actorOf(enc) {
@@ -346,11 +348,13 @@ export function optionSetup(state, option, { focus = false } = {}) {
     const blocked = heroBlocked(s, enc, option);
     if (blocked) dc = clamp(dc + 4, 4, 18);
     const canFocus = E.energyOf(s) > 0;
-    const mod = E.modifier(s, option.skill) + (edge ? EDGE_MOD : 0) + (focus && canFocus ? FOCUS_MOD : 0);
+    const abilityKind = option.kind === 'trick' && /\b(sneak|slip past|creep|stealth)\b|проскольз|краст|незаметно/iu.test(`${option.en} ${option.ru}`) ? 'sneak' : option.kind;
+    const prep = nsfw ? 0 : E.preparedBonus(s, abilityKind, tg?.name);
+    const mod = E.modifier(s, option.skill) + prep + (edge ? EDGE_MOD : 0) + (focus && canFocus ? FOCUS_MOD : 0);
     const adv = E.hasAdvantage(s, option.skill);
     const lucky = E.hasPerk(s, 'lucky');
     const o = E.odds(mod, dc, 'risky', { adv, lucky });
-    return { dc, mod, adv, lucky, locked, edge, open, blocked, focus: Boolean(focus && canFocus), odds: o };
+    return { dc, mod, adv, lucky, locked, edge, open, blocked, prep, focus: Boolean(focus && canFocus), odds: o };
 }
 
 /**
@@ -412,6 +416,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
     for (const participant of enc.participants ?? []) upgrade(participant);
     const option = cleanOptions([option0], enc.kind)[0] || { ru: '…', en: '…', skill: 'passion', power: 1, tags: [], kind: 'act', stage: 0 };
     const set = optionSetup(s, option, { focus });
+    if (set.prep && !set.blocked) s.abilityPrep = null;
     const roll = dice || E.rollDice(Math.random, set.adv ? 3 : 2);
     const outcome = E.classifyDice(roll, set.mod, set.dc, 'risky', { lucky: set.lucky });
     const usedEdge = set.edge;
@@ -493,7 +498,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
                 break;
             }
             default: { // act
-                if (option.inflict === 'bound' && mult >= 1 && !refused && tgt) { const e = ST.add(tgt, 'bound', { by: '{{user}}' }); notes.push({ kind: 'status', name: tgt.name, id: 'bound', left: e.left }); }
+                if (option.inflict === 'bound' && mult >= 1 && !refused && tgt) { const e = ST.add(tgt, 'bound', { left: option.inflict_turns, by: '{{user}}' }); notes.push({ kind: 'status', name: tgt.name, id: 'bound', left: e.left }); }
                 B.her = clamp(B.her + gain, 0, 100);
                 B.you = clamp(B.you + 2 * option.power, 0, 100);
                 if (v === 'duel') B.control = clamp(B.control + (mult >= 1 ? 10 * option.power : -10), -100, 100);
@@ -526,7 +531,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         const partnerHeld = Boolean(tgt && ST.blockOf(tgt));
         // the hero strains out of what holds him
         if (mult >= 1 && ['resist', 'defy'].includes(option.kind)) for (const id of ST.free(s)) notes.push({ kind: 'status_end', name: '', id });
-        if (intent && intentLands && partnerHeld) notes.push({ kind: 'helpless', name: tgt.name, id: ST.listOf(tgt).find(x => ST.STATUSES[x.id].block)?.id });
+        if (intent && intentLands && partnerHeld) notes.push({ kind: 'helpless', name: tgt.name, id: ST.listOf(tgt).find(x => ST.definition(x)?.block)?.id });
         if (intent && intentLands && !partnerHeld) {
             const resistF = 1 - 0.06 * Math.max(0, passion - 1) - (E.hasPerk(s, 'cool') ? 0.1 : 0);
             const domF = PUSH_F[v] * (v === 'duel' ? 1 - (B.control || 0) / 200 : 1);
@@ -595,8 +600,8 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         const victims = (enc.participants || []).filter(p => p.side === 'ally' && p.bar > 0);
         const baseOk = OUT_MULT[outcome] >= 1;
         // a blow wakes a sleeper; a move that really pins, blinds or scares leaves its mark
-        if (option.inflict && baseOk && tgt && tgt.side === 'enemy' && tgt.bar > 0) {
-            const e = ST.add(tgt, option.inflict, { by: '{{user}}' });
+        if (option.inflict && !['charmed', 'paralyzed'].includes(option.inflict) && baseOk && tgt && tgt.side === 'enemy' && tgt.bar > 0) {
+            const e = ST.add(tgt, option.inflict, { left: option.inflict_turns, by: '{{user}}' });
             if (e) { if (outcome === 'crit') e.left += 1; notes.push({ kind: 'status', name: tgt.name, id: e.id, left: e.left }); }
         }
         // the hero breaks out of what holds him; an ally is freed by a successful rescue
@@ -623,7 +628,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
             enc.molest = { who: vic?.name || '', by };
             notes.push({ kind: 'molest', name: vic?.name || '{{user}}' });
         }
-        if (helpless) { intentLands = false; notes.push({ kind: 'helpless', name: actor.name, id: ST.listOf(actor).find(x => ST.STATUSES[x.id].block)?.id }); }
+        if (helpless) { intentLands = false; notes.push({ kind: 'helpless', name: actor.name, id: ST.listOf(actor).find(x => ST.definition(x)?.block)?.id }); }
         if (outcome === 'crit') intentLands = false;
         else if ((outcome === 'success' || outcome === 'near') && ['defend', 'flee'].includes(k)) intentLands = false;
         else if (outcome === 'success' && k === 'trick') intentLands = false;
@@ -648,7 +653,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         }
         if (intent?.inflict && intentLands && OUT_MULT[outcome] < 0.6) {
             const vname = intent.target && (enc.participants || []).find(p => p.side === 'ally' && E.sameName(p.name, intent.target));
-            const e = ST.add(vname || s, intent.inflict, { by: actor?.name || intent.who });
+            const e = ST.add(vname || s, intent.inflict, { left: intent.inflict_turns, by: actor?.name || intent.who });
             if (e) notes.push({ kind: 'status', name: vname ? vname.name : '', id: e.id, left: e.left });
         }
         if (harm && E.hasPerk(s, 'tough') && outcome === 'disaster') harm -= 1;
@@ -903,7 +908,7 @@ export function nextPrompt({ state, narration, user }) {
         bars: Object.entries(enc.bars).map(([k, x]) => `${k} ${x}`).join(', '),
         last_moves: enc.log.slice(-3).map(l => l.ru).join('; ') || 'none',
         narration: String(narration || '').slice(-1600),
-        participants: (enc.participants || []).map(p => `${p.name} (${p.side}, bar ${p.bar}${ST.listOf(p).map(x => `, ${x.id.toUpperCase()} ${x.left}`).join('')})`).join('; ') || 'single opponent',
+        participants: (enc.participants || []).map(p => `${p.name} (${p.side}, bar ${p.bar}${ST.listOf(p).map(x => `, ${ST.definition(x).noun} ${x.left}`).join('')})`).join('; ') || 'single opponent',
         target: targetName(enc),
         format: P.render(nsfw ? 'enc_next_nsfw_format' : 'enc_next_combat_format', { user }),
         cards: cardsRules(nsfw, user, enc.log.slice(-5).map(l => l.ru)),

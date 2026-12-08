@@ -528,7 +528,7 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 .eg-enc-start { display: flex; gap: 8px; margin-top: 12px; }
 
 /* tabs: icon over label, a dot when something waits */
-#eg-state .eg-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 2px 12px 10px; overflow: visible; }
+#eg-state .eg-tabs { display: grid; grid-template-columns: repeat(var(--eg-tab-count, 5), minmax(0, 1fr)); gap: 4px; padding: 2px 12px 10px; overflow: visible; }
 #eg-state .eg-tab { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 7px 2px 6px; border-radius: 14px; border: 1px solid transparent; background: transparent; color: rgba(220, 214, 235, 0.6); font-size: 11px; font-weight: 600; transition: background 0.2s, color 0.2s; }
 #eg-state .eg-tab i { font-style: normal; font-size: 19px; line-height: 1.1; filter: grayscale(0.6); opacity: 0.75; transition: filter 0.2s, opacity 0.2s, transform 0.2s; }
 #eg-state .eg-tab.eg-on { background: color-mix(in srgb, var(--eg-a) 16%, transparent); border-color: color-mix(in srgb, var(--eg-a) 34%, transparent); color: #fff; }
@@ -992,3 +992,8 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 .eg-sensitivity-bar { display: flex; gap: 3px; }
 .eg-sensitivity-bar i { flex: 1; height: 5px; background: rgba(187, 165, 255, .16); border-radius: 3px; }
 .eg-sensitivity-bar i.on { background: #ad97e5; }
+
+.eg-ability-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .35rem; }
+.eg-ability-controls:empty { display: none; }
+.eg-ability-controls select { max-width: 100%; min-width: 0; }
+.eg-ability-controls .eg-btn { margin: 0; }
