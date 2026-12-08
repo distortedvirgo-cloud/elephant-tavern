@@ -446,7 +446,8 @@ async function onReply(mesId, reportReady) {
         void prepareEncounter(state, mesId);
     } else if (state.enc && advanceStatuses) void nextEncCards(mesId, reply);
     else renderEnc(state);
-    if (!state.enc) maybeOfferQuest(mesId);
+    const cue = advanceStatuses && !finished ? E.questCue(report, visibleReply) : null;
+    if (cue && E.canOfferQuest(state)) void maybeOfferQuest(mesId, visibleReply, outgoing, cue, sameReply);
     maybeSchedule(mesId);
 
     // One helper call feeds Elephant Stage too.
@@ -827,23 +828,29 @@ function showEncResult(enc) {
 // ------------------------------------------------------------------ the world offers side quests
 
 let questBusy = false;
-async function maybeOfferQuest(mesId) {
+async function maybeOfferQuest(mesId, narration, action, cue, sameReply) {
+    const c = ctx();
+    const message = c.chat[mesId];
     const st = stateAt(mesId);
-    const open = (st.offers || []).filter(o => o.status === 'offered' || o.status === 'taken').length;
-    if (questBusy || open >= 2 || st.turn < 4 || st.turn - (st.lastOfferTurn ?? 0) < 12) return;
+    const isCurrent = () => sameReply() && c.chat.at(-1) === message;
+    if (questBusy || !isCurrent() || !E.canOfferQuest(st)) return;
     const ss = stageSettings();
     if (!hasHelper(ss)) return;
     questBusy = true;
     try {
-        const out = await callHelper(ss, 'You invent side quests for an interactive story. Output only JSON.', E.questPrompt({ state: st, setting: setting(), user: ctx().name1 }), 300, { json: true });
-        const q = E.parseJsonLine(out);
-        const last = (ctx().chat?.length ?? 1) - 1;
-        const now = stateAt(last);
-        const offer = E.addOffer(now, q);
+        const out = await callHelper(ss, 'You recognize grounded optional opportunities in interactive fiction. Most scenes have none. Output only JSON.',
+            E.questPrompt({ state: st, setting: setting(), user: c.name1, narration, action, cue }), 420, { json: true, requireComplete: true });
+        if (!isCurrent()) return; // new message, swipe, edit, or chat switch while the helper was running
+        const now = stateAt(mesId);
+        if (now.turn !== st.turn || now.scene !== st.scene || now.location !== st.location) return;
+        const offer = E.addOffer(now, E.parseJsonLine(out)?.offer, cue);
         if (!offer) return;
-        writeSnapshot(last, { state: now });
-        await ctx().saveChat();
-        toastEnc(`📜 Мир предлагает задание: ${offer.title}`, 'gold');
+        writeSnapshot(mesId, { state: now });
+        await c.saveChat();
+        if (isCurrent()) {
+            renderHud(now);
+            toastEnc(`📜 Необязательное предложение в разделе «Цели»: ${offer.title}`, 'gold');
+        }
     } catch (e) { log('quest offer failed', e); } finally { questBusy = false; }
 }
 
@@ -1704,9 +1711,10 @@ function goalsHtml(s) {
             <div class="eg2-sec eg2-offer">
                 <b>${escapeHtml(o.title)}</b>
                 ${o.giver ? `<small class="eg-muted">от: ${escapeHtml(o.giver)}</small>` : ''}
+                ${o.summary_ru ? `<small>${escapeHtml(o.summary_ru)}</small>` : ''}
                 <div class="eg2-pills">${reward(o)}</div>
-                <div class="eg2-actions"><button class="eg-btn" data-offer-yes="${o.id}">Взяться</button><button class="eg-btn eg-btn-ghost" data-offer-no="${o.id}">Не интересно</button></div>
-            </div>`).join('')}<p class="eg-muted eg-small">Рассказчик вплетёт задание в историю. Взяться можно кнопкой или прямо в сцене.</p>` : ''}
+                <div class="eg2-actions"><button class="eg-btn" data-offer-yes="${o.id}">Взяться</button><button class="eg-btn eg-btn-ghost" data-offer-no="${o.id}">Отказаться</button></div>
+            </div>`).join('')}<p class="eg-muted eg-small">Побочное задание необязательно. Взяться можно кнопкой или явным согласием в сцене. Если отказаться или уйти, история продолжится без него.</p>` : ''}
         <h4 class="eg-h">🎯 Цели</h4>
         ${active.length ? `<div class="eg2-sec eg2-sec-list">${active.map(g => { const o = g.offer && (s.offers || []).find(x => x.id === g.offer); return `<div class="eg2-goal"><i>◆</i><div><b>${escapeHtml(g.title)}</b>${o ? `<div class="eg2-pills">${reward(o)}</div>` : '<small class="eg-muted">своя цель · +4 опыта</small>'}</div></div>`; }).join('')}</div>` : '<div class="eg2-empty"><i>🎯</i><b>Целей пока нет</b><small>Цель появляется, когда ты в истории ясно берёшься за дело: «найду её брата», «выиграю турнир».</small></div>'}
         <h4 class="eg-h">⏳ Часы <small>что надвигается и что продвигается</small></h4>
