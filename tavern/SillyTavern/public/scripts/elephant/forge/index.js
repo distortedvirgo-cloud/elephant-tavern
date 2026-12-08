@@ -8,9 +8,10 @@
  * using Danbooru tags. Known characters stay faithful to canon; the image
  * model gets their exact character/copyright tags.
  */
-import { oai_settings } from '../../openai.js';
+import { oai_settings, promptManager } from '../../openai.js';
 import { ctx, toast, haptic, log } from '../stage/helper.js';
 import { buildForgePrompt, forgeSpeechFields, NONVERBAL, parseForgeCard } from './speech.js';
+import { forgePreset } from './preset.js';
 import { power_user } from '../../power-user.js';
 import { initPersona, setUserAvatar, getUserAvatars, user_avatar } from '../../personas.js';
 import { DNA_VERSION, stylePrefixFor, negativeFor, styleNegative } from '../stage/imagegen.js';
@@ -28,11 +29,11 @@ function textModel() {
     return stage.helperModel || '';
 }
 
-async function complete(model, user, maxTokens) {
+async function complete(model, user, maxTokens, sampling = { temperature: 0.9 }) {
     const res = await fetch('/api/elephant/complete', {
         method: 'POST',
         headers: ctx().getRequestHeaders(),
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: user }], max_tokens: maxTokens, temperature: 0.9, json: true }),
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: user }], max_tokens: maxTokens, ...sampling, json: true }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.message || `Ошибка модели (${res.status})`);
@@ -83,6 +84,7 @@ async function createCharacter(card, avatarB64) {
     // The Director reads arsenal/agenda as the character's toolbox.
     fd.append('extensions', JSON.stringify({ elephant: {
         danbooru_tags: card.danbooru_tags, canon: Boolean(card.is_canon), franchise: card.franchise || '',
+        ...(card.communication_mode === NONVERBAL ? { speech_mode: NONVERBAL } : {}),
         arsenal: card.abilities.map(x => `- ${x}`).join('\n'), agenda: card.agenda.map(x => `- ${x}`).join('\n'),
     } }));
     if (avatarB64) {
@@ -358,13 +360,14 @@ async function generate() {
     try {
         progress('Пишу карточку и первую сцену…');
         const c = ctx();
-        const card = parseForgeCard(await complete(model, buildForgePrompt(request, scene), 4000), request);
+        const preset = forgePreset(oai_settings, promptManager);
+        const card = parseForgeCard(await complete(model, buildForgePrompt(request, scene, preset.style), 4000, preset.sampling), request);
         let avatar = null;
         if (withAvatar) {
             progress(`Рисую ${card.name}…`);
             try { avatar = await drawAvatar(card); } catch (e) { toast().warning(e.message); }
         }
-        draft = { card, avatar, request, scene, withAvatar };
+        draft = { card, avatar, request, scene, withAvatar, preset };
         renderPreview();
         haptic('heartbeat');
         log('forged', card.name, c.name1);
@@ -387,7 +390,7 @@ function renderPreview() {
             <p>${escapeHtml(card.summary_ru || '')}</p></div>
         </div>
         <div class="ef-tags">${card.tags.map(t => `<span>${escapeHtml(t)}</span>`).join('')}</div>
-        <details class="ef-sec" open><summary>Первая сцена</summary><div class="ef-text">${escapeHtml(card.first_mes)}</div></details>
+        <details class="ef-sec" open><summary>Первая сцена</summary>${draft.preset?.style && draft.preset.label ? `<small>Стиль пресета: ${escapeHtml(draft.preset.label)}</small>` : ''}<div class="ef-text">${escapeHtml(card.first_mes)}</div></details>
         <details class="ef-sec"><summary>Описание</summary><div class="ef-text">${escapeHtml(card.description)}</div></details>
         ${card.abilities.length ? `<details class="ef-sec"><summary>Способности и цели</summary><div class="ef-text">${card.abilities.map(x => '• ' + escapeHtml(x)).join('\n')}${card.agenda.length ? '\n\n<b>Цели:</b>\n' + card.agenda.map(x => '• ' + escapeHtml(x)).join('\n') : ''}</div></details>` : ''}
         <details class="ef-sec"><summary>Сценарий и характер</summary><div class="ef-text"><b>Сценарий:</b> ${escapeHtml(card.scenario)}\n\n<b>Характер:</b> ${escapeHtml(card.personality)}</div></details>

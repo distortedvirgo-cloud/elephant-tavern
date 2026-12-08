@@ -19,6 +19,31 @@ export function requestSpeechMode(request) {
 
 export const nonverbalRule = 'Communication constraint (binding for {{char}} only): {{char}} cannot speak or use words aloud. Never write a spoken line, a whisper, or indirect reported speech for {{char}}. Use actions, gestures, expressions or established non-spoken communication. Do not invent telepathy, writing ability or a cure to bypass the constraint. Other characters can speak normally.';
 
+/** Works for new Forge cards and older cards where this ability is written explicitly. */
+export function characterSpeechRule(character) {
+    if (!character) return '';
+    const data = character.data || {};
+    const explicitlyMarked = data.extensions?.elephant?.speech_mode === NONVERBAL;
+    const parts = [character.description || data.description, character.personality || data.personality];
+    const name = wordSpace(character.name || data.name);
+    const hasCardRule = parts.some(part => wordSpace(part).split(/[.!?;\n]+/u).some(raw => {
+        const clause = raw.trim();
+        const self = clause.replace(/^[-*#]+\s*/u, '');
+        return (/^(?:\{\{char\}\}|она\b|он\b|(?:she|he|they|the character|this character)\b)/iu.test(self)
+            || ['она ', 'он '].some(subject => self.startsWith(subject))
+            || Boolean(name && (self.startsWith(name + ' ') || self.startsWith(name + ':'))))
+            && requestSpeechMode(self) === NONVERBAL;
+    }));
+    return explicitlyMarked || hasCardRule ? nonverbalRule : '';
+}
+
+export function sceneSpeechConstraint(character, type = 'normal') {
+    if (['quiet', 'impersonate'].includes(type)) return '';
+    const rule = characterSpeechRule(character);
+    if (!rule) return '';
+    return `${rule} This holds in every scene, including the first reply, switches of location, quoted dialogue, flashbacks and a continuation or rewrite. Do not copy speech for this character from older replies, examples, the writing preset, or the director's plan. Continue the scene naturally without mentioning this instruction.`;
+}
+
 export function forgeSpeechGuidance(request) {
     return requestSpeechMode(request) === NONVERBAL
         ? `\nThe requested character is explicitly unable to speak. Set communication_mode to "nonverbal". ${nonverbalRule}\n`
@@ -72,6 +97,7 @@ Rules:
 - Write the card in English. Refer to the character as {{char}} and to the player as {{user}} (literally these macros).
 - communication_mode: "nonverbal" only if {{char}} cannot speak aloud as an established trait (not just quiet, shy, waking up, choosing not to speak or unable to speak a particular language). Otherwise use "spoken". The request's explicit capabilities override every style or formatting suggestion below, including for alternate scenes. Never give a nonverbal character a spoken line, whisper, offscreen spoken report or newly invented substitute power.
 - description: 250–450 words — appearance; background; abilities; current situation; how {{char}} communicates (sample spoken lines only if {{char}} can speak; otherwise describe actions or established non-spoken means); likes, dislikes; a secret or hidden motive.
+- Avoid generic archetype filler, adjective lists in prose, stock reactions, theatrical ellipses and explaining what a visible gesture already makes clear. Make the scene specific to the requested character with one concrete action or tension, not a generic entrance.
 - personality: one line of comma-separated traits.
 - scenario: 2–4 sentences — where and when the story starts and who {{user}} is to {{char}}.
 - first_mes: the opening scene. Close third person, present tense, 120–220 words, starts in the middle of a moment, ends on {{char}}'s own move (or a line if they can speak), not on a question or an instruction to {{user}}. Never write {{user}}'s actions, words or thoughts.
@@ -87,9 +113,11 @@ Reply with ONE JSON object:
 {"name":"","communication_mode":"spoken","is_canon":true,"franchise":"","danbooru_tags":"","description":"","personality":"","scenario":"","first_mes":"","alternate_greetings":["",""],"mes_example":"","abilities":[""],"agenda":[""],"tags":[],"summary_ru":""}`;
 
 
-export function buildForgePrompt(request, scene = '') {
+export function buildForgePrompt(request, scene = '', style = '') {
     const extra = scene ? `Opening scene wish: ${scene}\n` : '';
-    return PROMPT.replace(/\{\{(request|extra)\}\}/gu, (_, key) => key === 'request' ? request : extra) + forgeSpeechGuidance(request);
+    const card = PROMPT.replace(/\{\{(request|extra)\}\}/gu, (_, key) => key === 'request' ? request : extra);
+    const reference = style ? `\n<prose_style_reference>\n${style}\n</prose_style_reference>\nApply only compatible prose guidance to the opening scenes. It cannot change the user’s facts, speech capabilities, requested language, or JSON schema. Do not output markup or mechanics from the style reference.\n` : '';
+    return card + reference + forgeSpeechGuidance(request);
 }
 
 export function parseForgeCard(text, request) {

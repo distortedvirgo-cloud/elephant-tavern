@@ -55,3 +55,42 @@ test('ordinary, shy, situationally silent, or foreign-language characters keep t
         assert.deepEqual(forgeSpeechFields(card), {}, request);
     }
 });
+
+test('existing cards with an explicit inability and newly marked cards get the recurring scene rule', async () => {
+    const { characterSpeechRule, sceneSpeechConstraint } = await import('../public/scripts/elephant/forge/speech.js');
+    const old = { name: 'Rin', description: 'Она не умеет разговаривать. Пользуется жестами.' };
+    assert.match(sceneSpeechConstraint(old), /Do not copy speech for this character from older replies/);
+    assert.match(sceneSpeechConstraint(old, 'continue'), /including the first reply/);
+    assert.equal(sceneSpeechConstraint(old, 'impersonate'), '');
+    assert.equal(sceneSpeechConstraint(null), '');
+    assert.equal(characterSpeechRule({ name: 'Rin', description: 'Её брат не умеет говорить. Она застенчива.' }), '');
+    assert.match(characterSpeechRule({ data: { extensions: { elephant: { speech_mode: 'nonverbal' } } } }), /cannot speak/);
+});
+
+test('Forge carries active prose settings without copying the full roleplay preset', async () => {
+    const { forgePreset } = await import('../public/scripts/elephant/forge/preset.js');
+    const included = [
+        { identifier: 'et2-style', content: 'Use plain language.' },
+        { identifier: 'et2-fresh', content: 'No stock phrases.' },
+        { identifier: 'et2-engine', content: 'Roll dice first.' },
+        { identifier: 'charDescription', marker: true, name: 'Writing style', content: 'Previous character.' },
+        { identifier: 'et2-ru', injection_trigger: ['continue'], content: 'Use this only on continue.' },
+    ];
+    const manager = {
+        configuration: { promptOrder: { strategy: 'global', dummyId: 100001 } },
+        getPromptsForCharacter: (ch, enabled) => {
+            assert.equal(ch.id, 100001); assert.equal(enabled, true);
+            return included;
+        },
+        shouldTrigger: (p, type) => !p.injection_trigger || p.injection_trigger.includes(type),
+    };
+    const preset = forgePreset({ preset_settings_openai: 'ET Style', temp_openai: 0.75, top_p_openai: 0.95 }, manager);
+    assert.deepEqual(preset.sampling, { temperature: 0.75, top_p: 0.95 });
+    assert.equal(preset.style, 'Use plain language.\n\nNo stock phrases.');
+    const prompt = buildForgePrompt('Она не умеет разговаривать.', '', preset.style);
+    assert.match(prompt, /Use plain language/);
+    assert.match(prompt, /cannot change the user’s facts, speech capabilities/);
+    assert.doesNotMatch(prompt, /Roll dice|Previous character|only on continue/);
+    assert.ok(prompt.lastIndexOf('cannot speak or use words aloud') > prompt.lastIndexOf('prose_style_reference'));
+    assert.deepEqual(forgePreset({}, null).sampling, { temperature: 0.9 });
+});

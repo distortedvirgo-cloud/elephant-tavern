@@ -27,6 +27,8 @@ import { initArtifact } from './artifact/index.js';
 import { init as initWelcome } from './welcome/index.js';
 import { init as initPower } from './power/index.js';
 import { init as initForge } from './forge/index.js';
+import { sceneSpeechConstraint } from './forge/speech.js';
+import { ctx } from './stage/helper.js';
 import { init as initCost } from './cost/index.js';
 import { init as initVoices } from './voices/index.js';
 import { init as initTransfer } from './transfer/index.js';
@@ -40,6 +42,9 @@ async function beforeGenerate(chat, contextSize, abort, type) {
         try { await memory(chat, contextSize, guard, type); } catch (e) { console.error('[Elephant Core] memory interceptor', e); }
         if (stop) return;
     }
+    const c = ctx();
+    const speech = sceneSpeechConstraint(c.groupId ? null : c.characters?.[c.characterId], type);
+    c.setExtensionPrompt('elephant_character_speech', speech, 1 /* IN_CHAT */, 0, false, 0 /* SYSTEM */);
     await directorBeforeGenerate(chat, contextSize, guard, type);
     await gameBeforeGenerate(chat, contextSize, guard, type);
 }

@@ -79,7 +79,7 @@ router.post('/complete', async (request, response) => {
         const key = nanoKey(request);
         if (!key) return response.status(400).json({ error: 'no-key', message: 'Нет ключа NanoGPT — сохраните его в «Подключении».' });
 
-        const { model, messages, max_tokens = 400, temperature = 0.4, json = false } = request.body ?? {};
+        const { model, messages, max_tokens = 400, temperature = 0.4, top_p, json = false } = request.body ?? {};
         if (!model || !Array.isArray(messages) || !messages.length) {
             return response.status(400).json({ error: 'bad-request' });
         }
@@ -115,6 +115,7 @@ router.post('/complete', async (request, response) => {
             temperature: Math.max(0, Math.min(2, Number(temperature) || 0)),
             stream: false,
         };
+        if (typeof top_p === 'number' && Number.isFinite(top_p) && top_p > 0 && top_p <= 1) body.top_p = top_p;
         if (json) body.response_format = { type: 'json_object' };
 
         let result = await callNano(key, body);
