@@ -55,9 +55,27 @@ export function customStatus(change) {
     return { id: `custom:${key}`, label, effect, effectRu: effectText(change.effect_ru), turns };
 }
 
+const abilityStatuses = Object.freeze({
+    hypnosis: { noun: 'Гипноз', icon: '🌀', block: 'attack', left: 4, can: 'follow only the fixed command below, without changing loyalty or consent. The command is already imposed; do not make a new resistance check' },
+    paralysis: { noun: 'Паралич', icon: '🧊', block: 'act', left: 3, open: true, can: 'perceive, but cannot move, speak, act or defend physically' },
+    shift: { noun: 'Сдвиг сознания', icon: '🌫️', left: 5, can: 'act independently with altered perception, without changing loyalties or consent' },
+    phantom: { noun: 'Фантом', icon: '👁️', left: 4, can: 'perceive the private illusion below, which cannot physically interact with anything and nobody else perceives' },
+    dream: { noun: 'Навеянный сон', icon: '💤', block: 'act', left: 3, open: true, can: 'sleep and remain silent until the effect expires' },
+    dread: { noun: 'Волна ужаса', icon: '😱', block: 'attack', left: 4, can: 'defend, flee, or talk, but cannot attack while afraid' },
+    tether: { noun: 'Ментальный якорь', icon: '⚓', left: 4, can: 'act or talk in the current area, but cannot leave it by choice' },
+    veil: { noun: 'Пелена', icon: '🌁', left: 4, mod: -1, can: 'act while struggling to see details clearly; exact tasks become harder' },
+    echo: { noun: 'Зацикленный звук', icon: '🔉', left: 4, can: 'believe the last salient sound repeats, but can still notice and act on new events' },
+    lapse: { noun: 'Провал памяти', icon: '🕳️', left: 5, can: 'act independently, but the last discrete witnessed event immediately before the cast is temporarily unavailable to memory; do not erase older memories or ignore new evidence' },
+});
+const abilityDefinition = id => typeof id === 'string' && id.startsWith('ability:') && Object.hasOwn(abilityStatuses, id.slice(8)) ? abilityStatuses[id.slice(8)] : null;
+
 export function definition(entry) {
     const id = typeof entry === 'string' ? entry : entry?.id;
     if (Object.hasOwn(STATUSES, id)) return STATUSES[id];
+    const ability = abilityDefinition(id);
+    if (ability) return { ...ability,
+        ...(id === 'ability:hypnosis' && (entry?.settled || entry?.variant === 'quiet') ? { block: null } : {}), ru: ability.noun, fem: ability.noun, timerOnly: true,
+        effectRu: ability.noun, cure: 'по окончании эффекта' };
     const custom = entry?.custom;
     if (!custom || !statusKey(custom.label) || id !== `custom:${statusKey(custom.label)}` || !effectText(custom.effect)) return null;
     const label = labelText(custom.label);
@@ -87,15 +105,15 @@ export function blockOf(holder) {
 /** Cannot strike this round (any block stops a blow). */
 export const cannotStrike = (holder) => Boolean(blockOf(holder));
 /** Cannot leave, surrender-and-walk, or end the scene by their own body. */
-export const cannotLeave = (holder) => ['act', 'move'].includes(blockOf(holder)) || has(holder, 'charmed');
+export const cannotLeave = (holder) => ['act', 'move'].includes(blockOf(holder)) || has(holder, 'charmed') || has(holder, 'ability:tether');
 export function speechRule(holder) {
-    if (has(holder, 'asleep')) return 'silent and unaware for the full remaining duration. No waking, whispered replies, or sleep-talking';
+    if (has(holder, 'asleep') || has(holder, 'ability:dream')) return 'silent and unaware for the full remaining duration. No waking, whispered replies, or sleep-talking';
     if (has(holder, 'stunned')) return 'no coherent speech until recovered. Show involuntary reactions or silence';
     if (has(holder, 'charmed')) {
         const controller = listOf(holder).find(status => status.id === 'charmed')?.by;
         return `silent by default. No spontaneous speech, explanations, questions or conversation. A short utterance is possible only if ${controller || 'the person controlling the hypnosis'} explicitly gives an in-story command to speak and the character can physically speak`;
     }
-    if (has(holder, 'paralyzed')) return 'unable to move or speak for the full remaining duration';
+    if (has(holder, 'paralyzed') || has(holder, 'ability:paralysis')) return 'unable to move or speak for the full remaining duration';
     return '';
 }
 export const isOpen = (holder) => listOf(holder).some(s => definition(s)?.open);
@@ -111,6 +129,15 @@ export function add(holder, id0, { left = null, by = '' } = {}) {
     const ex = holder.statuses.find(s => s.id === id);
     if (ex) { ex.left = Math.max(Number(ex.left), dur); ex.duration = Math.max(Number(ex.duration) || 0, ex.left); if (by) ex.by = by; return ex; }
     const entry = { id, left: dur, duration: dur, by: String(by || '').slice(0, 40) };
+    holder.statuses.push(entry);
+    return entry;
+}
+export function addAbility(holder, key, { left, by = '', variant = '', detail = '' } = {}) {
+    const id = `ability:${key}`;
+    const rule = abilityDefinition(id);
+    if (!holder || !rule || !modelDuration(left) || has(holder, id)) return null;
+    holder.statuses = listOf(holder);
+    const entry = { id, left: Math.min(left, rule.left), duration: Math.min(left, rule.left), by: effectText(by), variant, detail: effectText(detail) };
     holder.statuses.push(entry);
     return entry;
 }
@@ -141,7 +168,10 @@ export function tick(holder, turn) {
     if (!listOf(holder).length) return ended;
     holder.statuses = listOf(holder).filter(s => {
         s.duration = Math.max(Number(s.duration) || definition(s).left, Number(s.left));
-        if (typeof turn !== 'number' || s.startedAt !== turn) s.left = Number(s.left) - 1;
+        if (typeof turn !== 'number' || s.startedAt !== turn) {
+            s.left = Number(s.left) - 1;
+            if (s.id === 'ability:hypnosis' && ['drop', 'back'].includes(s.variant)) s.settled = true;
+        }
         if (s.left > 0) return true;
         ended.push(s.id);
         return false;
@@ -162,6 +192,7 @@ export const chips = (holder, { fem = false } = {}) => listOf(holder).map(s => {
 export function describe(name, holder) {
     return listOf(holder).map(s => {
         const d = definition(s);
+        if (abilityDefinition(s.id)) return `${name} has ${d.noun} for ${s.left} more turns: ${s.settled ? 'the one-off command was already carried out. Do not repeat it or invent another; the target can otherwise act freely' : d.can}${s.detail && !s.settled ? '; fixed effect: ' + JSON.stringify(s.detail) : ''}`;
         const effect = d.narrative ? `established fictional effect: ${JSON.stringify(d.can)}` : `can ${d.can}`;
         return `${name} ${d.narrative ? 'has ' + JSON.stringify(d.noun) : 'is ' + s.id.toUpperCase()}${s.by ? ` (by ${s.by})` : ''}, ${s.left} more ${s.left === 1 ? 'turn' : 'turns'}: ${effect}${isTimed(s) ? '; cannot end early' : ''}`;
     }).join('; ');

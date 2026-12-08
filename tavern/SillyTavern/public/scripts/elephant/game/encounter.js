@@ -348,11 +348,13 @@ export function optionSetup(state, option, { focus = false } = {}) {
     const blocked = heroBlocked(s, enc, option);
     if (blocked) dc = clamp(dc + 4, 4, 18);
     const canFocus = E.energyOf(s) > 0;
-    const mod = E.modifier(s, option.skill) + (edge ? EDGE_MOD : 0) + (focus && canFocus ? FOCUS_MOD : 0);
+    const abilityKind = option.kind === 'trick' && /\b(sneak|slip past|creep|stealth)\b|проскольз|краст|незаметно/iu.test(`${option.en} ${option.ru}`) ? 'sneak' : option.kind;
+    const prep = nsfw ? 0 : E.preparedBonus(s, abilityKind, tg?.name);
+    const mod = E.modifier(s, option.skill) + prep + (edge ? EDGE_MOD : 0) + (focus && canFocus ? FOCUS_MOD : 0);
     const adv = E.hasAdvantage(s, option.skill);
     const lucky = E.hasPerk(s, 'lucky');
     const o = E.odds(mod, dc, 'risky', { adv, lucky });
-    return { dc, mod, adv, lucky, locked, edge, open, blocked, focus: Boolean(focus && canFocus), odds: o };
+    return { dc, mod, adv, lucky, locked, edge, open, blocked, prep, focus: Boolean(focus && canFocus), odds: o };
 }
 
 /**
@@ -414,6 +416,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
     for (const participant of enc.participants ?? []) upgrade(participant);
     const option = cleanOptions([option0], enc.kind)[0] || { ru: '…', en: '…', skill: 'passion', power: 1, tags: [], kind: 'act', stage: 0 };
     const set = optionSetup(s, option, { focus });
+    if (set.prep && !set.blocked) s.abilityPrep = null;
     const roll = dice || E.rollDice(Math.random, set.adv ? 3 : 2);
     const outcome = E.classifyDice(roll, set.mod, set.dc, 'risky', { lucky: set.lucky });
     const usedEdge = set.edge;
@@ -597,7 +600,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         const victims = (enc.participants || []).filter(p => p.side === 'ally' && p.bar > 0);
         const baseOk = OUT_MULT[outcome] >= 1;
         // a blow wakes a sleeper; a move that really pins, blinds or scares leaves its mark
-        if (option.inflict && baseOk && tgt && tgt.side === 'enemy' && tgt.bar > 0) {
+        if (option.inflict && !['charmed', 'paralyzed'].includes(option.inflict) && baseOk && tgt && tgt.side === 'enemy' && tgt.bar > 0) {
             const e = ST.add(tgt, option.inflict, { left: option.inflict_turns, by: '{{user}}' });
             if (e) { if (outcome === 'crit') e.left += 1; notes.push({ kind: 'status', name: tgt.name, id: e.id, left: e.left }); }
         }

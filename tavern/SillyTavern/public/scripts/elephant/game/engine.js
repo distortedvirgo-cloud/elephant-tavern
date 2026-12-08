@@ -581,6 +581,10 @@ export function choosePerk(state, id) {
 }
 /** Fills in fields added after a save was made. */
 export function ensureState(s) {
+    if (!Array.isArray(s.abilities)) s.abilities = [];
+    if (!Array.isArray(s.abilityResistance)) s.abilityResistance = [];
+    if (!Number.isInteger(s.storySteps)) s.storySteps = 0;
+
     s.skills ??= {};
     for (const k of Object.keys(SKILLS)) s.skills[k] ??= 1;
     s.perks ??= [];
@@ -970,6 +974,19 @@ export function rollDice(rng = Math.random, n = 2) {
     return Array.from({ length: n }, () => 1 + Math.floor(rng() * 6));
 }
 
+export function preparedBonus(s, kind, target) {
+    const p = s.abilityPrep;
+    return p && (s.storySteps || 0) < p.until && kind === p.kind
+        && (!p.target || sameName(p.target, target)) ? 2 : 0;
+}
+function preparedOrdinaryCheck(check) {
+    const text = `${check.action_en || ''} ${check.label_ru || ''}`;
+    if (['might', 'finesse'].includes(check.skill) && /\b(attack|strike|shoot|swing|stab|punch|hit)\b|атак|удар|стреля/iu.test(text)) return 'attack';
+    if (['might', 'finesse', 'resolve'].includes(check.skill) && /\b(defend|block|parry|dodge)\b|защит|парир|уклон/iu.test(text)) return 'defend';
+    if (check.skill === 'finesse' && /\b(sneak|slip past|creep|stealth)\b|проскольз|краст|незаметно/iu.test(text)) return 'sneak';
+    return '';
+}
+
 /** Everything the card and the engine need to know about a roll before it happens. */
 export function rollSetup(state, check) {
     const s = ensureState(clone(state));
@@ -978,7 +995,7 @@ export function rollSetup(state, check) {
     return {
         skill, position,
         dc: effectiveDc(s, check.dc, { ...check, skill }),
-        mod: modifier(s, skill),
+        mod: modifier(s, skill) + preparedBonus(s, preparedOrdinaryCheck(check), check.target),
         adv: hasAdvantage(s, skill),
         lucky: hasPerk(s, 'lucky'),
         reroll: hasPerk(s, 'second_chance') && s.perkUsed.second_chance !== s.scene,
@@ -996,6 +1013,7 @@ export function resolveCheck(state, check, opts = {}) {
     const { skill, position, dc } = setup;
     const effect = EFFECTS[check.effect] ? check.effect : 'standard';
     let mod = setup.mod;
+    if (preparedBonus(s, preparedOrdinaryCheck(check), check.target)) s.abilityPrep = null;
     const notes = [];
     if (opts.push) {
         if (s.stress < STRESS_MAX) { strain(s, 1, notes, 'Собраться'); mod += 2; }
@@ -1047,7 +1065,9 @@ export function resolveCheck(state, check, opts = {}) {
 
     // A success that pins, paralyses, charms or poisons the target leaves that condition on them.
     const inflict = ST.statusId(check.inflict);
-    if (inflict && ['crit', 'success', 'near'].includes(outcome) && check.target) {
+    // Hero mind magic is resolved through the learned-ability entry point, not model verdicts.
+    const controlledMagic = ['charmed', 'paralyzed'].includes(inflict) && !/\b(poison|venom|tranquilizer)\b/iu.test(check.action_en || '');
+    if (inflict && !controlledMagic && ['crit', 'success', 'near'].includes(outcome) && check.target) {
         const victim = findNpcIn(s, check.target);
         if (victim) {
             const duration = (ST.modelDuration(check.inflict_turns) ?? ST.STATUSES[inflict].left) + (outcome === 'crit' ? 2 : outcome === 'near' ? -1 : 0);
@@ -1251,9 +1271,10 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     const holders = [s, ...participants, ...Object.values(s.npcs).filter(npc => !participants.some(p => resolveNpc(s, p.name) === npc))];
     for (const holder of holders) previousConditions.set(holder, new Set(ST.listOf(holder).map(condition => condition.id)));
     if (advanceStatuses) {
+        s.storySteps += 1;
         s.expiredStatuses = [];
         for (const holder of holders) {
-            const customLabels = new Map(ST.listOf(holder).filter(entry => entry.custom).map(entry => [entry.id, ST.definition(entry).noun]));
+            const customLabels = new Map(ST.listOf(holder).filter(entry => entry.custom || entry.id.startsWith('ability:')).map(entry => [entry.id, ST.definition(entry).noun]));
             for (const id of ST.tick(holder, s.turn)) {
                 const label = customLabels.get(id);
                 const end = { kind: 'status_end', name: holder === s ? '' : holder.name, id, ...(label ? { label } : {}) };
@@ -1604,6 +1625,9 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
             const participant = hero ? null : participants.find(p => sameName(p.name, who) || (npc && resolveNpc(s, p.name) === npc));
             const holder = hero ? s : participant ?? npc;
             if (!holder) continue;
+            const source = String(change.by || '').trim();
+            const byHero = /^(\{\{user\}\}|user|player|hero|you)$/i.test(source) || (userName && sameName(source, userName));
+            if (!hero && change.on && byHero && ['charmed', 'paralyzed'].includes(id)) continue;
             if (!change.on) {
                 if (!ST.isTimed(id) && ST.remove(holder, id)) notes.push({ kind: 'status_end', name: hero ? '' : holder.name, id });
             } else if (!previousConditions.get(holder)?.has(id) && !ST.has(holder, id)) {
