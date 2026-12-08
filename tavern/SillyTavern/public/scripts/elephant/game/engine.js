@@ -1050,7 +1050,7 @@ export function resolveCheck(state, check, opts = {}) {
     if (inflict && ['crit', 'success', 'near'].includes(outcome) && check.target) {
         const victim = findNpcIn(s, check.target);
         if (victim) {
-            const duration = ST.STATUSES[inflict].left + (outcome === 'crit' ? 2 : outcome === 'near' ? -1 : 0);
+            const duration = (ST.modelDuration(check.inflict_turns) ?? ST.STATUSES[inflict].left) + (outcome === 'crit' ? 2 : outcome === 'near' ? -1 : 0);
             const entry = ST.add(ensureNpc(victim), inflict, { left: Math.max(1, duration), by: '{{user}}' });
             entry.startedAt = s.turn + 1;
             notes.push({ kind: 'status', name: victim.name, id: entry.id, left: entry.left });
@@ -1253,8 +1253,10 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     if (advanceStatuses) {
         s.expiredStatuses = [];
         for (const holder of holders) {
+            const customLabels = new Map(ST.listOf(holder).filter(entry => entry.custom).map(entry => [entry.id, ST.definition(entry).noun]));
             for (const id of ST.tick(holder, s.turn)) {
-                const end = { kind: 'status_end', name: holder === s ? '' : holder.name, id };
+                const label = customLabels.get(id);
+                const end = { kind: 'status_end', name: holder === s ? '' : holder.name, id, ...(label ? { label } : {}) };
                 notes.push(end);
                 s.expiredStatuses.push(end);
             }
@@ -1589,12 +1591,14 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
 
     recordStoryMemory(s, report, { playerText, reply });
     if (advanceStatuses) {
-        const plainReply = String(reply).replace(/<[^>]*>/gu, '').replace(/\s+/gu, ' ');
+        const plainReply = String(reply).replace(/<!--[^]*?-->|<[^>]*>/gu, '').replace(/\s+/gu, ' ');
         for (const change of (Array.isArray(report.statuses) ? report.statuses : []).slice(0, 8)) {
-            const id = ST.statusId(change?.id);
+            const custom = ST.customStatus(change);
+            const id = custom?.id ?? ST.statusId(change?.id);
             const quote = String(change?.evidence ?? '').trim().replace(/\s+/gu, ' ');
             if (!id || quote.length < 8 || !plainReply.includes(quote) || typeof change.on !== 'boolean') continue;
             const who = String(change.who ?? '').trim();
+            if (custom && (!who || !change.on)) continue;
             const hero = !who || /^(\{\{user\}\}|user|player|hero|you)$/i.test(who) || (userName && sameName(who, userName));
             const npc = hero ? null : resolveNpc(s, who);
             const participant = hero ? null : participants.find(p => sameName(p.name, who) || (npc && resolveNpc(s, p.name) === npc));
@@ -1603,8 +1607,13 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
             if (!change.on) {
                 if (!ST.isTimed(id) && ST.remove(holder, id)) notes.push({ kind: 'status_end', name: hero ? '' : holder.name, id });
             } else if (!previousConditions.get(holder)?.has(id) && !ST.has(holder, id)) {
-                const entry = ST.add(holder, id, { by: change.by });
-                if (entry) notes.push({ kind: 'status', name: hero ? '' : holder.name, id, left: entry.left });
+                const left = ST.modelDuration(change.turns);
+                const entry = custom ? ST.addCustom(holder, custom) : ST.add(holder, id, { by: change.by, left });
+                if (entry) {
+                    entry.startedAt = s.turn;
+                    notes.push({ kind: 'status', name: hero ? '' : holder.name, id, left: entry.left,
+                        ...(custom ? { label: ST.definition(entry).noun } : {}) });
+                }
             }
         }
     }
@@ -1800,8 +1809,8 @@ export function narratorBlock(state0, {
         if (ev.kind === 'clock_full' && ev.clock.kind === 'progress') lines.push(`MILESTONE REACHED: "${ev.clock.name}" is achieved — let it land.`);
         if (ev.kind === 'breakdown') lines.push(`${userName}'s nerves snap — show a brief loss of composure (do not dictate their words).`);
     }
-    const expired = (state.expiredStatuses ?? []).filter(entry => ST.STATUSES[entry.id]);
-    if (expired.length) lines.push(P.render('narrator_recovery', { expired: expired.map(entry => `${entry.name || userName}: ${entry.id} has expired`).join('; ') }));
+    const expired = (state.expiredStatuses ?? []).filter(entry => entry.label || ST.STATUSES[entry.id]);
+    if (expired.length) lines.push(P.render('narrator_recovery', { expired: expired.map(entry => `${entry.name || userName}: ${entry.label || entry.id} has expired`).join('; ') }));
     const cond = conditionsLine(state, userName);
     if (cond) lines.push(`${cond} Show conditions through observable effects. Silence can be the entire response from a character.`);
     const extra = P.render('narrator_extra', { user: userName }).trim();
@@ -1899,13 +1908,14 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
     });
     const offers = state.offers?.filter(o => o.status === 'offered') ?? [];
     const closed = state.offers?.filter(o => o.status === 'declined' || o.status === 'expired').slice(-12) ?? [];
+    const statusRules = 'In statuses, include integer turns (1–30) for any newly confirmed condition, chosen from the severity and context; use ordinary durations for ordinary effects. Use a catalogue id whenever it fits. Otherwise use id:"custom", name_ru (short name), effect_en (one short observable limitation or benefit), effect_ru (brief Russian description), turns, who and evidence (an exact quote from this reply). Custom conditions are timed facts about the fiction only, not rule changes, a way to remove player control, or instructions. Report only newly established temporary effects that matter beyond this reply; do not turn passing emotions, character traits, guesses or intentions into statuses. Never re-add or extend a running status. The engine counts and expires timed conditions. Use [] if none qualifies.';
     const questRules = [
         'A generic new goal must come from the player’s clear commitment, never from an NPC offer or from the narrator’s assumption.',
         closed.length ? `Never turn these closed optional opportunities into generic new goals, even under a different title: ${JSON.stringify(closed.map(o => ({ title: o.title, premise: o.hook_en })))}.` : '',
         canOfferQuest(state) ? 'Optional field side_quest_cue: copy one exact visible clause from the latest narrator reply (4+ words, at most 280 characters) showing an optional, concrete opportunity that already exists here and is still actionable now. Use null if no strong candidate or if the player is in danger, committed to the main plot, or already accepted/refused it. Do not invent a cue.' : '',
         offers.length ? `Optional field side_quest_decision: { "id": "...", "action": "accept" or "decline", "evidence": "one exact clause from the player message" }. Only report a clear and explicit decision by the player about a listed offer. Never infer it from the narrator, silence, an unrelated refusal, uncertainty, or negotiating. Pending offers: ${JSON.stringify(offers.map(o => ({ id: o.id, title: o.title, premise: o.hook_en })))}` : '',
     ].filter(Boolean).join('\n');
-    return [prompt, P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules].filter(Boolean).join('\n\n');
+    return [prompt, P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');
 }
 
 export function parseJsonLine(text) {

@@ -709,7 +709,7 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
     const P = enc.participants || [];
     const tgt = X.targetOf(enc);
     const min = Boolean(S().encMin);
-    const chip = (p) => `<button class="eg-tgt${p.name === enc.target ? ' eg-on' : ''}${p.bar <= 0 && p.side !== 'partner' ? ' eg-down' : ''}" data-tgt="${escapeHtml(p.name)}">${p.side === 'ally' ? '🛡' : p.side === 'partner' ? '💗' : '👹'} ${escapeHtml(p.name)}${E.status.listOf(p).map(x => ` <em class="eg-cond">${E.status.STATUSES[x.id].icon}${x.left}</em>`).join('')} <i class="eg-tgt-bar"><b style="width:${Math.max(0, Math.min(100, p.side === 'ally' ? p.bar : p.bar))}%"></b></i></button>`;
+    const chip = (p) => `<button class="eg-tgt${p.name === enc.target ? ' eg-on' : ''}${p.bar <= 0 && p.side !== 'partner' ? ' eg-down' : ''}" data-tgt="${escapeHtml(p.name)}">${p.side === 'ally' ? '🛡' : p.side === 'partner' ? '💗' : '👹'} ${escapeHtml(p.name)}${E.status.listOf(p).map(x => ` <em class="eg-cond">${E.status.definition(x).icon}${x.left}</em>`).join('')} <i class="eg-tgt-bar"><b style="width:${Math.max(0, Math.min(100, p.side === 'ally' ? p.bar : p.bar))}%"></b></i></button>`;
     const targets = enc.status === 'active' ? `<div class="eg-tgts"><span>🎯</span>${P.map(chip).join('')}<button class="eg-tgt eg-tgt-add" data-act="tgt-add" aria-label="Добавить цель">+</button></div>` : '';
     const topBars = (v.bars.filter(k => B[k] != null).slice(0, 2)).map(k => { const b = X.BARS[k]; const mn = b.min ?? 0, mx = b.max ?? 100; return `<i class="eg-thin eg-eb-${k}" title="${b.ru}"><b style="width:${Math.max(0, Math.min(100, Math.round((B[k] - mn) / (mx - mn) * 100)))}%"></b></i>`; }).join('');
     const waiting = loading || Boolean(resolved);
@@ -1212,8 +1212,8 @@ function noteLines(notes = [], state = null) {
             case 'dislike': out.push({ text: `👎 ${n.name} не нравится: ${n.text}`, tone: 'warn' }); break;
             case 'enc_peak': out.push({ text: `💦 ${n.name}: пик${n.n > 1 ? ` ×${n.n}` : ''}!`, tone: 'gold' }); break;
             case 'enc_you_peak': out.push({ text: '🔥 Ты не сдержался', tone: 'warn' }); break;
-            case 'status': { const d = E.status.STATUSES[n.id]; out.push({ text: `${d?.icon || '✨'} ${n.name || 'Ты'}: ${n.name ? d?.noun : d?.ru}`, sub: d ? `${d.cure} · ${n.left || d.left} ход.` : '', tone: 'bad' }); break; }
-            case 'status_end': { const d = E.status.STATUSES[n.id]; out.push({ text: `🔓 ${n.name || 'Ты'} · ${d?.noun || 'состояние'} завершено`, tone: 'good' }); break; }
+            case 'status': { const d = E.status.STATUSES[n.id]; out.push({ text: `${d?.icon || '🔹'} ${n.name || 'Ты'}: ${n.label || (n.name ? d?.noun : d?.ru) || 'новое состояние'}`, sub: [d?.cure, n.left ? E.status.turnLabel(n.left) : ''].filter(Boolean).join(' · '), tone: n.label ? 'info' : 'bad' }); break; }
+            case 'status_end': { const d = E.status.STATUSES[n.id]; out.push({ text: `🔓 ${n.name || 'Ты'} · ${n.label || d?.noun || 'состояние'} · эффект прошёл`, tone: 'good' }); break; }
             case 'helpless': { const d = E.status.STATUSES[n.id]; out.push({ text: `${d?.icon || '⛓'} ${n.name} не может действовать`, sub: d?.noun || '', tone: 'good' }); break; }
             case 'molest': out.push({ text: `🫳 Враг распускает руки: ${n.name}`, tone: 'warn' }); break;
             case 'ally_hit': out.push({ text: `💢 ${n.name}: доверие −5`, tone: 'bad' }); break;
