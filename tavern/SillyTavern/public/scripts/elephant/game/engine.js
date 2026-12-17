@@ -12,7 +12,7 @@ import { MOOD_IDS } from '../stage/scene.js';
 
 import * as P from './prompts.js';
 import * as ST from './status.js';
-import { advanceNpcPlans, localPlanConsequences, npcPlanSummary, updateNpcPlan } from './npc-plans.js';
+import { advanceNpcPlans, discoverNotices, localPlanConsequences, npcPlanSummary, updateNpcPlan } from './npc-plans.js';
 import { obligationSummary, recordStoryMemory, remapStoryMemory, storyMemoryForTracker } from './story-memory.js';
 
 export const SKILLS = {
@@ -358,16 +358,37 @@ export function activityAt(n, iso) {
     const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
     if (!m) return null;
     const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    const dow = String(d.getUTCDay());
+    const dow = d.getUTCDay();
     const now = (+m[4]) * 60 + (+m[5]);
     for (const e of n.schedule) {
-        if (!(DAY_RE[e.days] || DAY_RE.all).test(dow)) continue;
         const a = toMin(e.from), b = toMin(e.to);
         if (a == null || b == null) continue;
+        // An overnight shift belongs to the day on which it began.
+        const day = a > b && now < b ? (dow + 6) % 7 : dow;
+        if (!(DAY_RE[e.days] || DAY_RE.all).test(String(day))) continue;
         const inside = a <= b ? (now >= a && now < b) : (now >= a || now < b);
         if (inside) return e;
     }
     return null;
+}
+
+// A schedule is an opportunity, never proof that someone saw or heard a scene.
+function routineCrossing(state, before) {
+    delete state.crossing;
+    const people = Object.values(state.npcs);
+    if (!state.location || state.enc || people.some(n => n.present) || ST.blockOf(state) === 'act') return;
+    if (state.turn - (state.lastCrossing ?? -10) < 5) return;
+    const here = state.location.trim().toLowerCase();
+    for (const npc of people) {
+        if (ST.cannotLeave(npc) || (npc.plan?.dueAt && !npc.plan.completedAt)) continue;
+        const act = activityAt(npc, state.time);
+        if (!act?.where_ru || act.where_ru.trim().toLowerCase() !== here || !(act.doing_ru || act.doing_en)) continue;
+        if (before.location?.trim().toLowerCase() === here && activityAt(npc, before.time) === act) continue;
+        if (npc.seen === state.turn || npc.plan?.completedAt >= before.time) continue;
+        state.crossing = { name: npc.name, activity: act.doing_ru || act.doing_en, place: state.location };
+        state.lastCrossing = state.turn;
+        break;
+    }
 }
 
 export function cleanSchedule(list) {
@@ -1310,6 +1331,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     const events = [];
     if (!advanceStatuses) return { state: s, notes, events };
     s.turn += 1;
+    discoverNotices(s, report, reply, notes);
     if (!report || !s.eroge) delete s.exposure;
     sweepClocks(s);
     const previousConditions = new Map();
@@ -1378,6 +1400,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     if (!report) {
         syncParticipants();
         advanceNpcPlans(s);
+        routineCrossing(s, state);
         return { state: s, notes, events };
     }
 
@@ -1416,7 +1439,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
         if (typeof n.speech_language === 'string' && n.speech_language.trim()) {
             npc.speechLanguage = n.speech_language.replace(/[<>\r\n]/g, ' ').trim().slice(0, 60);
         }
-        updateNpcPlan(npc, n.plan, s.time);
+        updateNpcPlan(npc, n.plan, s.time, reply);
         // meetings: a new one starts when the character turns up again, or in a new scene
         if (npc.present && (!wasHere || report?.scene_changed)) {
             const last = npc.meets.at(-1);
@@ -1723,6 +1746,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     }
 
     advanceNpcPlans(s);
+    routineCrossing(s, state);
     levelUp(s, notes);
     return { state: s, notes, events };
 }
@@ -1877,7 +1901,7 @@ export function narratorBlock(state0, {
     if (moneyRule) lines.push(moneyRule);
     const localConsequences = localPlanConsequences(state);
     if (localConsequences.length) {
-        lines.push(`LOCAL WORLD CHANGES (past events at this place; use any evidence that still holds and the player can observe, without repeating what they already found): ${localConsequences.join(' / ')}`);
+        lines.push(P.render('world_traces', { traces: JSON.stringify(localConsequences) }));
     }
     if (state.pending?.length) lines.push(`Since the last reply: ${state.pending.join('; ')}.`);
     lines.push('OPTIONAL TASKS: Continue the current story. Do not manufacture a side quest, decide the player accepted, press for an answer or turn a refusal or silence into a penalty. An optional request already present is background unless the player engages; do not repeat it or make it necessary to advance the story.');
@@ -1888,6 +1912,9 @@ export function narratorBlock(state0, {
     if (state.eroge) lines.push(erogeDirection(userName), dramaPrompt(state));
     if (state.secrets?.length) lines.push('Character knowledge is individual. Concealed details stay unknown unless a character directly witnesses the evidence or learns them through a genuine disclosure. Arrival, familiarity, narration and the user’s unspoken thoughts do not grant knowledge.');
     const present = Object.entries(state.npcs).filter(([, npc]) => npc.present);
+    if (!present.length && state.crossing && state.crossing.place === state.location && !state.enc && !record && !events.length && !localConsequences.length) {
+        lines.push(P.render('world_crossing', { routine: JSON.stringify(state.crossing) }));
+    }
     if (present.length) {
         lines.push(`Characters present (how they feel about ${userName} right now; let it drive their behaviour; dialogue colour):`);
         for (const [npcKey, npc] of present.slice(0, 12)) lines.push(`- ${npcLine(npc, userName, state, { playerText, narration, npcKey })}`);
@@ -1993,7 +2020,7 @@ export function refereePrompt({ state, lastNarration, action, artifact, user, ch
 
 export function extractorPrompt({ state, userText, reply, user, char, memoryState = '' }) {
     const plans = Object.values(state.npcs).filter(npc => npc.plan).slice(-8)
-        .map(npc => `${npc.name}: ${npcPlanSummary(npc.plan)}`);
+        .map(npc => `${npc.name}: ${npcPlanSummary(npc.plan)}${npc.plan.next ? ' (queued next: ' + npc.plan.next.step + ')' : ''}`);
     const memory = storyMemoryForTracker(state, user);
     const history = memory.obligations.length || memory.secrets.length
         ? `Established promises, debts and secret holders (references, never evidence of a new disclosure): ${JSON.stringify(memory)}` : '';
@@ -2023,7 +2050,8 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
         canOfferQuest(state) ? 'Optional field side_quest_cue: copy one exact visible clause from the latest narrator reply (4+ words, at most 280 characters) showing an optional, concrete opportunity that already exists here and is still actionable now. Use null if no strong candidate or if the player is in danger, committed to the main plot, or already accepted/refused it. Do not invent a cue.' : '',
         offers.length ? `Optional field side_quest_decision: { "id": "...", "action": "accept" or "decline", "evidence": "one exact clause from the player message" }. Only report a clear and explicit decision by the player about a listed offer. Never infer it from the narrator, silence, an unrelated refusal, uncertainty, or negotiating. Pending offers: ${JSON.stringify(offers.map(o => ({ id: o.id, title: o.title, premise: o.hook_en })))}` : '',
     ].filter(Boolean).join('\n');
-    return [prompt, P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
+    const traces = localPlanConsequences(state);
+    return [prompt, P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
         active: JSON.stringify(Object.values(state.npcs).filter(n => n.route && n.present).slice(0, 6)
             .map(n => [n.name, n.route.id, n.route.phase, n.route.choice])),
     }), P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');

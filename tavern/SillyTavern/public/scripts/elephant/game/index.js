@@ -1375,6 +1375,7 @@ function noteLines(notes = [], state = null) {
             case 'spot': out.push({ text: `✨ Чувствительное место ${n.name}: ${n.text}`, tone: 'info' }); break;
             case 'limit': out.push({ text: `🚫 ${n.name}: граница — ${n.text}`, tone: 'warn' }); break;
             case 'tier': out.push({ text: `${n.name} — ${E.TIERS.find(t => t.id === n.to)?.ru}`, tone: 'gold' }); break;
+            case 'discovery': out.push({ text: 'Обнаружено · ' + n.place, sub: n.text, tone: 'info' }); break;
             case 'npc_new': out.push({ text: `Новое знакомство: ${n.name}`, tone: 'info' }); break;
             case 'clock': out.push({ text: `${n.name} ${n.to}/${n.size}`, tone: 'warn' }); break;
             case 'stress': out.push({ text: `⚡ Силы ${n.delta > 0 ? '−' : '+'}${Math.abs(n.delta)}`, sub: n.why || '', tone: n.delta > 0 ? 'warn' : 'good' }); break;
@@ -1886,7 +1887,7 @@ function cardHtml(state, name) {
         ${n.meets?.length ? `<h4 class="eg-h">🗓 Встречи <small class="eg-muted">${n.meetCount || n.meets.length}</small></h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${n.meets.slice(-8).reverse().map(m => `<div class="eg-tl-row"><span>📍</span><div><b>${escapeHtml(m.place || 'где-то')}</b><small>${fmt(m.time)} · ${agoRu(m.time, state.time)}</small></div></div>`).join('')}</div></div>` : ''}
         ${n.deeds?.length ? `<h4 class="eg-h">Что помнит персонаж</h4><ul class="eg-deeds">${n.deeds.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>` : ''}
         ${n.diary?.length ? `<h4 class="eg-h">📔 Дневник отношений</h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${n.diary.slice().reverse().map(d => `<div class="eg-tl-row"><span>•</span><div><b>${escapeHtml(d.ru)}</b><small>${fmt(d.time)}</small></div></div>`).join('')}</div></div>` : ''}
-        ${n.plan?.known && !n.plan.completedAt ? `<h4 class="eg-h">Что планирует персонаж</h4><div class="eg2-sec eg3-pad"><b>${escapeHtml(n.plan.goal)}</b><div>${escapeHtml(n.plan.step)}</div></div>` : ''}
+        ${n.plan?.known && !n.plan.completedAt ? `<h4 class="eg-h">Что планирует персонаж</h4><div class="eg2-sec eg3-pad"><b>${escapeHtml(n.plan.goal)}</b><div>${escapeHtml(n.plan.step)}</div>${n.plan.dueAt ? `<small>План на ${escapeHtml(E.timeRu(n.plan.dueAt))}</small>` : ''}</div>` : ''}
         ${Array.isArray(n.schedule) && n.schedule.length ? `<h4 class="eg-h">🗓 Распорядок</h4><div class="eg2-sec eg3-pad"><div class="eg-sched">${n.schedule.map(e => `<div><span>${e.from}–${e.to}</span><b>${escapeHtml(e.doing_ru || e.doing_en)}</b><small>${escapeHtml(e.where_ru)}${e.days !== 'all' ? ` · ${e.days === 'weekdays' ? 'будни' : 'выходные'}` : ''}</small></div>`).join('')}</div></div>` : ''}
         ${raw && others.length ? `<details class="eg2-fmt eg3-merge"><summary>Это дубль другого персонажа?</summary><div class="eg3-merge-body"><small class="eg-muted">Выбери, с кем объединить запись: отношения, счётчики и дневник сложатся в одну карточку.</small><div class="eg-chips">${others.map(o => `<button class="eg-chip" data-merge="${escapeHtml(o.name)}">${escapeHtml(o.name)}</button>`).join('')}</div></div></details>` : ''}
         ${raw ? `<details class="eg2-fmt eg3-merge eg-fix"><summary>✏️ Исправить счётчики</summary><div class="eg3-merge-body">
