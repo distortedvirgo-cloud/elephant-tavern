@@ -1,3 +1,4 @@
+import { updateObjects, clearObjects } from './objects.js';
 import { ctx } from '../stage/helper.js';
 import { hashText } from '../memory/translate.js';
 import { chips } from '../game/status.js';
@@ -113,6 +114,7 @@ function decorate(root, m, c, live) {
     const signature = JSON.stringify([enabled, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
     if (intact && old.signature === signature && !live) return;
+    clearObjects(root);
     if (intact) root.replaceChildren(...old.nodes);
     rendered.delete(root);
     const mes = root.closest('.mes');
@@ -230,6 +232,7 @@ export function initBubbles() {
             }
         }
         pending.clear();
+        updateObjects(chat);
         if (bottom) chat.scrollTop = chat.scrollHeight;
     }
     function schedule() {
@@ -255,7 +258,7 @@ export function initBubbles() {
             if (mes && (record.target.matches('.mes_text') || record.target === mes)) pending.add(mes);
             for (const el of record.addedNodes) if (el.matches?.('.mes[mesid]')) pending.add(el);
         }
-        if (pending.size) schedule();
+        if (pending.size || records.some(r => r.target === chat)) schedule();
     }).observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['mesid'] });
     new MutationObserver(() => { if (pending.size) schedule(); }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     c.eventSource.on(events.CHAT_CHANGED, () => {

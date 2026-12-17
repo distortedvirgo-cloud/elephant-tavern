@@ -72,3 +72,27 @@
     padding:8px 10px; overflow-wrap:anywhere; user-select:text;
 }
 #chat .et-illustration .et-line-slot :is(span,div) {display:revert;width:auto}
+
+#chat .mes .mes_text button.et-object {
+    display:inline; margin:0; padding:0; background:none; border:none; font:inherit;
+    color:#ffce90; text-decoration:underline dotted; text-underline-offset:.21em;
+    cursor:pointer; touch-action:manipulation; white-space:normal; overflow-wrap:anywhere;
+}
+#chat .mes_text .et-object-bar { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px }
+#chat .mes .mes_text .et-object-bar button.et-object {
+    border:1px solid #ffc68055; border-radius:12px; background:#251f26; padding:8px 12px; min-height:44px;
+}
+dialog.et-object-sheet {
+    box-sizing:border-box; width:min(94vw,420px); max-height:85dvh; overflow:auto;
+    padding:18px; border-radius:22px; background:#1b1922; color:#f6eff5; border:1px solid #ffffff20;
+    box-shadow:0 12px 64px #0008; margin:auto; font:16px/1.35 var(--et-interface-font,system-ui);
+}
+.et-object-sheet::backdrop {background:#080712a6}
+.et-object-sheet strong {display:block; margin:0 4px 16px; font-size:19px; color:#ffcf95; overflow-wrap:anywhere}
+.et-object-sheet button {
+    display:block; width:100%; min-height:46px; background:#ffffff0b; color:inherit; text-align:left;
+    font:inherit; margin-top:7px; padding:11px 12px; border:1px solid #ffffff14; border-radius:13px;
+    cursor:pointer; white-space:normal; overflow-wrap:anywhere;
+}
+.et-object-sheet button:active {background:#61402b}
+.et-object-sheet button:last-child {color:#bdb9ca; text-align:center; background:none; border:none}

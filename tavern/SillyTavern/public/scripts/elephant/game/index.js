@@ -445,7 +445,7 @@ async function onReply(mesId, reportReady) {
         try {
             const econP = base.econ ? null : fetchEcon(base);
             const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), directionPrompt(ss)].join('\n'),
-                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 800 : 0), { json: true, requireComplete: true });
+                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
             report = readReport(out, E.parseJsonLine);

@@ -1,9 +1,14 @@
+import { sceneObjects } from './objects.js';
 import { hashText } from '../memory/translate.js';
 import { render } from '../game/prompts.js';
 
 export function directionPrompt(settings) {
-    if (settings?.separateVoices === false) return '';
-    return render('cast_lines') + (settings?.effects === false || settings?.storyArt === false ? '' : '\n' + render('cast_art'));
+    const voices = settings?.separateVoices !== false;
+    return [
+        voices && render('cast_lines'),
+        voices && settings?.effects !== false && settings?.storyArt !== false && render('cast_art'),
+        settings?.sceneObjects !== false && render('scene_objects'),
+    ].filter(Boolean).join('\n');
 }
 
 // A malformed optional decoration must not invalidate an otherwise complete report.
@@ -22,7 +27,7 @@ export function cleanDirection(raw, source) {
     const beat = Number.isInteger(raw.beat) && raw.beat >= 1 && raw.beat <= 60 ? raw.beat : 0;
     const fx = ['whisper','shout','signal','thought','reveal','fear','warm'].includes(raw.fx) ? raw.fx : '';
     const art = typeof raw.art === 'string' && raw.art.length <= 1800 ? raw.art : '';
-    return { hash: hashText(source), cast, beat, fx, art, overlay: raw.overlay === true };
+    return { hash: hashText(source), cast, beat, fx, art, objects: sceneObjects(raw.objects, source), overlay: raw.overlay === true };
 }
 
 // Graphics are rebuilt from a small XML vocabulary. No parsed element, stylesheet,

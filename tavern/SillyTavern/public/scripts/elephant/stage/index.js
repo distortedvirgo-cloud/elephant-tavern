@@ -27,6 +27,7 @@ const DEFAULTS = {
     shell: true,
     effects: true,
     separateVoices: true,
+    sceneObjects: true,
     storyArt: true,
     intensity: 1,
     sound: true,
@@ -730,7 +731,7 @@ async function readScene(mesId, { force = false } = {}) {
             const swipe = msg.swipe_id;
             const instructions = directionPrompt(s);
             const out = await callHelper(s, 'You are a precise scene classifier. Output only JSON.',
-                scenePrompt({ message: String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 960 : 160, { json: true });
+                scenePrompt({ message: String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true });
             const parsed = readReport(out, parseSceneJson);
             await whenRevealed();
             if (ctx().chat?.[mesId] !== msg || msg.mes !== original || msg.swipe_id !== swipe) return;
@@ -1042,7 +1043,7 @@ async function fillHelperModels($root, force) {
 
 function onSettingChanged(key) {
     const s = S();
-    if (['effects','separateVoices','storyArt'].includes(key)) {
+    if (['effects','separateVoices','storyArt','sceneObjects'].includes(key)) {
         globalThis.ElephantCore?.voices?.updatePrompt?.();
         globalThis.ElephantCore?.voices?.refresh?.();
     }

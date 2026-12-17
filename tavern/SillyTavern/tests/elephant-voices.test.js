@@ -37,7 +37,19 @@ test('art is optional, a damaged final decoration does not invalidate scene stat
     assert.ok(!JSON.stringify(parsed).includes('direction'));
     assert.equal(readReport('{"location":"Крыша","direction":{"art":"<bad"}', parseSceneJson).location, 'Крыша');
     assert.equal(readReport('broken', parseSceneJson), null);
-    assert.equal(directionPrompt({ separateVoices: false }), '');
+    assert.equal(directionPrompt({ separateVoices: false, sceneObjects: false }), '');
     assert.ok(!directionPrompt({ effects: false }).includes('svg'));
     assert.ok(directionPrompt({}).includes('svg'));
+});
+
+import { sceneObjects, objectIndex } from '../public/scripts/elephant/voices/objects.js';
+
+test('interactive objects require evidence in the visible reply and safe draft actions', () => {
+    const raw = [{ quote:'ключ', name:'Ключ', actions:['Проверяю ключ','/send','<script>','Проверяю ключ'] }];
+    assert.deepEqual(sceneObjects(raw, '<think>ключ</think> Выключатель'), []);
+    assert.deepEqual(sceneObjects(raw, 'На столе лежит ключ.')[0].actions, ['Проверяю ключ']);
+    assert.equal(objectIndex('Ключница и ключ.', 'Ключ'), 11);
+    assert.equal(objectIndex('Ключи', 'ключ'), -1);
+    assert.ok(directionPrompt({ separateVoices:false }).includes('objects'));
+    assert.equal(sceneObjects([...raw,...raw], 'Ключ').length, 1);
 });
