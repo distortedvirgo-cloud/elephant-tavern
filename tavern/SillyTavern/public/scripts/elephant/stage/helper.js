@@ -1,4 +1,5 @@
-import { visibleText } from './visible.js';
+import { render as renderPrompt } from '../game/prompts.js';
+import { withoutDrafts, visibleText } from './visible.js';
 /* Shared access to SillyTavern and to the cheap "helper" model. */
 
 export const MODULE = 'elephant_stage';
@@ -40,8 +41,12 @@ export async function loadHelperModels() {
  */
 export async function callHelper(settings, systemText, userText, maxTokens = 400, { json = false, requireComplete = false, image = '' } = {}) {
     const c = ctx();
+    const clean = value => {
+        const text = String(value ?? '').trim();
+        return json && text.startsWith('<') ? withoutDrafts(text).trim() : text;
+    };
     const messages = [
-        { role: 'system', content: systemText },
+        { role: 'system', content: json ? [systemText, renderPrompt('helper_json')].join('\n') : systemText },
         { role: 'user', content: image
             ? [{ type: 'text', text: userText }, { type: 'image_url', image_url: { url: image } }]
             : userText },
@@ -55,7 +60,7 @@ export async function callHelper(settings, systemText, userText, maxTokens = 400
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.message || `helper: ${res.status}`);
         if (requireComplete && ['length', 'max_tokens'].includes(data.finish_reason)) throw new Error('helper-response-truncated');
-        return String(data.content ?? '').trim();
+        return clean(data.content);
     }
     const profileId = helperProfileId(settings);
     if (profileId && c.ConnectionManagerRequestService) {
@@ -66,10 +71,10 @@ export async function callHelper(settings, systemText, userText, maxTokens = 400
             includeInstruct: true,
         });
         if (requireComplete && ['length', 'max_tokens'].includes(res?.finishReason)) throw new Error('helper-response-truncated');
-        return String(typeof res === 'string' ? res : res?.content ?? '').trim();
+        return clean(typeof res === 'string' ? res : res?.content);
     }
     if (!settings.allowMainModel) throw new Error('no-helper');
-    return String(await c.generateRaw({ prompt: messages, responseLength: maxTokens }) ?? '').trim();
+    return clean(await c.generateRaw({ prompt: messages, responseLength: maxTokens }));
 }
 
 /** The player's persona description (who {{user}} is), with the macros filled in. */

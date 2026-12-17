@@ -4,6 +4,11 @@ import * as ST from './status.js';
 
 const rule = (name, description, turns, options = null) => ({ name, description, turns, options, magical: true, cost: 2 });
 const hypnosis = {
+    follow: ['Следуй за мной', 'Follow the caster while physically able'],
+    answer: ['Ответь на вопрос', 'Answer the next question truthfully from your own knowledge; admit ignorance when necessary'],
+    hide: ['Не замечай меня', 'Overlook the caster unless directly touched or attacked'],
+    guide: ['Покажи дорогу', 'Lead the caster to the requested place only if you know the way'],
+    custom: ['Своя команда', ''],
     freeze: ['Замри', 'Stay where you are and do not sound the alarm'],
     back: ['Отойди', 'Move a few steps away from the caster or the nearby obstacle'],
     drop: ['Выпусти предмет', 'Release one object already held in your hands'],
@@ -20,21 +25,22 @@ const phantoms = {
     alarm: ['Ложная тревога', 'hear a short false alarm that nobody else can hear'],
 };
 export const RULES = Object.freeze({
-    hypnosis: rule('Гипноз', 'Одна команда, без подмены воли или отношений. Цель может отреагировать после пробуждения.', 4, hypnosis),
+    hypnosis: rule('Гипноз', 'Выбери приказ или напиши свой. Длительные команды действуют до конца таймера.', 4, hypnosis),
     paralysis: rule('Паралич', 'Цель в сознании, но не может двигаться, говорить или физически действовать.', 3),
     shift: rule('Сдвиг сознания', 'Ступор, паника или эйфория. Цель остаётся свободна в выборе действий.', 5, shifts),
     phantom: rule('Фантом', 'Одна частная иллюзия без физического эффекта.', 4, phantoms),
     lapse: rule('Провал памяти', 'Затуманивает последнее замеченное событие. Новые улики и старые воспоминания остаются.', 5),
-    dream: { ...rule('Навеянный сон', 'Цель засыпает на три хода и не может действовать.', 3), offerOnly: true },
-    dread: { ...rule('Волна ужаса', 'Страх мешает цели атаковать, но она может бежать или защищаться.', 4), offerOnly: true },
-    tether: { ...rule('Ментальный якорь', 'Цель не может покинуть текущую зону, но может разговаривать и действовать на месте.', 4), offerOnly: true },
-    veil: { ...rule('Пелена', 'Цель не видит мелких деталей и хуже выполняет точные действия.', 4), offerOnly: true },
-    echo: { ...rule('Зацикленный звук', 'Один недавний звук кажется цели повторяющимся, но не скрывает новые события.', 4), offerOnly: true },
-    aim: { name: 'Точный удар', description: '+2 к следующей атаке по выбранной цели. Не добавляет урона.', turns: 2, cost: 1, check: 'attack', target: true },
-    guard: { name: 'Защитная стойка', description: '+2 к следующей проверке защиты.', turns: 2, cost: 1, check: 'defend' },
-    escape: { name: 'Уход из захвата', description: 'Проверка ловкости с +2: при успехе снимает обычные путы.', turns: 0, cost: 1 },
-    aid: { name: 'Первая помощь', description: 'На себя или персонажа рядом. С расходным лечебным предметом проверка знания с +2 останавливает кровотечение, но не лечит рану.', turns: 0, cost: 1, target: true },
-    distract: { name: 'Отвлечение', description: 'После проверки обаяния +2 к следующей попытке незаметно пройти мимо цели.', turns: 3, cost: 1, check: 'sneak', target: true },
+    dream: rule('Навеянный сон', 'Цель засыпает и не может действовать.', 3),
+    dread: rule('Волна ужаса', 'Страх мешает цели атаковать, но она может бежать или защищаться.', 4),
+    tether: rule('Ментальный якорь', 'Цель не может покинуть текущую зону, но может разговаривать и действовать на месте.', 4),
+    veil: rule('Пелена', 'Цель не видит мелких деталей и хуже выполняет точные действия.', 4),
+    echo: rule('Зацикленный звук', 'Один недавний звук кажется цели повторяющимся, но не скрывает новые события.', 4),
+    whisper: rule('Мыслеречь', 'Обмен мыслями наедине. Окружающие не слышат беседу.', 5),
+    empathy: rule('Эмпатия', 'Чувствуешь сильнейшую эмоцию цели, но не причину.', 4),
+    mirror: rule('Зеркало', 'Цель невольно повторяет твои жесты и мимику.', 3),
+    tongues: rule('Общий язык', 'Вы понимаете речь друг друга, сохраняя свои языки.', 6),
+    silence: rule('Печать тишины', 'Цель может общаться только без звука.', 3),
+    truth: rule('Печать правды', 'Цель не способна солгать, но может промолчать.', 4),
 });
 
 const normalize = value => String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/ё/gu, 'е');
@@ -42,14 +48,17 @@ const label = value => typeof value === 'string' ? value.normalize('NFKC').repla
 export const picks = s => Math.max(0, E.START_PERKS + Math.floor((s.level || 1) / E.PERK_EVERY) - (s.abilities?.length ?? 0));
 const ruleOf = id => Object.hasOwn(RULES, id) ? RULES[id] : null;
 export function catalog(s) {
-    const magic = s.abilityWorld?.magic === true;
-    const base = Object.keys(RULES).filter(id => !RULES[id].offerOnly && (magic || !RULES[id].magical)).map(id => ({ id, key: id, ...RULES[id] }));
+    const base = Object.keys(RULES).map(id => ({ id, key: id, ...RULES[id] }));
     const extras = (s.abilityWorld?.offers ?? []).flatMap(o => {
         const r = ruleOf(o?.key);
-        return r && (!r.magical || magic) && /^world-[1-5]$/u.test(o.id) && label(o.name)
+        return r && /^world-[1-5]$/u.test(o.id) && label(o.name)
             ? [{ ...r, id: o.id, key: o.key, name: label(o.name), generated: true }] : [];
     });
-    return [...base, ...extras];
+    return [...base, ...extras].map(a => {
+        const xp = Math.max(0, Math.floor(Number(s.abilities?.find(x => x.key === a.key)?.xp) || 0));
+        const rank = xp >= 10 ? 3 : xp >= 5 ? 2 : 1;
+        return { ...a, xp, rank, turns: a.turns + rank - 1, cost: rank === 3 ? 1 : a.cost };
+    });
 }
 
 /** The learned version wins, then the world's version. Commands still accept template names. */
@@ -71,19 +80,16 @@ export function learned(state, id) {
         ?? known.find(a => a.key === query || normalize(RULES[a.key].name) === query) ?? null;
 }
 
-/** No magic by default. Don't override an explicit mundane card or inability. */
-export function worldRules(raw, card) {
-    const text = String(card ?? '');
-    const denies = /(?:\b(?:no|without) (?:any )?magic\b|\b(?:cannot|can.t) (?:use magic|cast spells)|магии нет|без магии|(?:не умеет|не может) (?:колдовать|применять магию))/iu.test(text);
-    const supports = /(?:\b(?:magic|witch|wizard|sorcery|spellcaster)\b|магия|магический|заклинан|колдун|чароде)/iu.test(text);
-    const magic = !denies && (raw?.magic === true || (!raw && supports));
+// Magic belongs to the player. The helper can only rename known spells.
+export function worldRules(raw) {
+    const magic = true;
     const offers = [];
     const names = new Set([...Object.keys(RULES), ...Object.values(RULES).map(r => normalize(r.name))]);
     const offeredKeys = new Set();
     for (const o of Array.isArray(raw?.offers) ? raw.offers.slice(0, 20) : []) {
         const r = ruleOf(o?.key);
         const name = label(o?.name);
-        if (!r || (r.magical && !magic) || !name || names.has(normalize(name)) || offeredKeys.has(o.key)) continue;
+        if (!r || !name || names.has(normalize(name)) || offeredKeys.has(o.key)) continue;
         names.add(normalize(name));
         offeredKeys.add(o.key);
         offers.push({ id: `world-${offers.length + 1}`, key: o.key, name });
@@ -108,48 +114,35 @@ export function targets(state) {
         ...Object.values(state.npcs || {}).filter(n => n.present && !participants.some(p => E.resolveNpc(state, p.name) === n || normalize(p.name) === normalize(n.name))).map(npc => ({ holder: npc, npc }))];
     return found.filter(({ holder }) => normalize(holder.name)).map(x => ({ ...x, name: x.holder.name }));
 }
-const controls = h => ST.listOf(h).some(e => e.id.startsWith('ability:') || ['charmed', 'paralyzed', 'asleep', 'stunned'].includes(e.id));
 const turnKey = s => Number(s.storySteps) || 0;
 const result = (state, text, { ok = false, spent = false, name = '' } = {}) => ({ state, text, ok, spent, name });
 
 // The preview uses exactly the same validation, resources and target as the final roll.
-function planCast(state, { id, target, option } = {}) {
+function planCast(state, { id, target, option, command: rawCommand } = {}) {
     const s = E.ensureState(E.clone(state));
     const a = learned(s, id);
     const owned = a && s.abilities.find(x => x.id === a.id && x.key === a.key);
     const fail = why => result(state, why);
     if (!owned) return fail('Способность не изучена.');
-    if (s.abilityUsedAt === turnKey(s)) return fail('Способность уже использована. Сделай следующий ход.');
+    if (s.abilityUsedAt === turnKey(s) && (!s.castKeys || s.castKeys.includes(a.key))) return fail('Это заклинание уже использовано. Сделай следующий ход.');
     if (ST.blockOf(s) === 'act') return fail('Герой сейчас не может применить способность.');
     if (E.energyOf(s) < a.cost) return fail('Недостаточно сил.');
-    const self = a.key === 'aid' && (normalize(target) === 'себя' || normalize(target) === 'self');
     const matches = targets(s).filter(x => normalize(x.name) === normalize(target));
-    const t = self ? { holder: s, npc: null, name: 'Герой' } : matches.length === 1 ? matches[0] : null;
-    if ((a.magical || a.target) && !t) return fail('Выбери персонажа, который сейчас в сцене.');
-    if (a.magical && controls(t.holder)) return fail('На цели уже действует контроль.');
+    if (matches.length !== 1) return fail('Выбери персонажа, который сейчас в сцене.');
+    const t = matches[0];
+    if (ST.has(t.holder, 'ability:' + a.key)) return fail('Это заклинание уже действует.');
     const mode = a.key === 'shift' ? owned.mode : Object.keys(a.options || {}).find(k =>
         normalize(k) === normalize(option) || normalize(a.options[k][0]) === normalize(option));
     if (a.options && !Object.hasOwn(a.options, mode)) return fail('Выбери вариант эффекта.');
-    if (a.key === 'escape' && !ST.has(s, 'bound')) return fail('Героя сейчас ничто не удерживает.');
-    let treatment;
-    if (a.key === 'aid') {
-        if (!ST.has(t.holder, 'bleeding')) return fail('У цели нет кровотечения.');
-        treatment = Object.entries(s.gear).find(([, g]) => g.consumable && g.effect === 'heal' && g.qty > 0);
-        if (!treatment) return fail('Нужен расходный лечебный предмет.');
-    }
-    const labelName = t && !self ? ` → ${t.name}` : '';
-    const resistanceKey = t && normalize(t.npc?.name || t.name);
-    // Keep resistance briefly across turning the encounter UI off and on.
-    if (a.magical && s.abilityResistance.some(x => x.name === resistanceKey && x.until > turnKey(s))) return fail('Цель ещё сопротивляется магии разума.');
-    let check = null;
-    if (a.magical || ['escape', 'aid', 'distract'].includes(a.key)) {
-        const skill = a.magical || a.key === 'aid' ? 'lore' : a.key === 'escape' ? 'finesse' : 'charm';
-        const power = Number(t?.npc?.skills?.resolve ?? t?.npc?.resolve ?? t?.holder?.power ?? 2);
-        const dc = Math.min(15, Math.max(6, (a.magical ? 7 + (Number.isFinite(power) ? power : 2) : 8) + (E.DIFFICULTY[s.difficulty]?.dc ?? 0)));
-        const bonus = ['escape', 'aid'].includes(a.key) ? 2 : 0;
-        check = { skill, dc, mod: E.modifier(state, skill) + bonus, adv: E.hasAdvantage(state, skill) };
-    }
-    return { s, a, t, mode, labelName, treatment, resistanceKey, check };
+    const command = mode === 'custom' ? String(rawCommand || '').trim() : '';
+    if (mode === 'custom' && (!command || command.length > 160 || /[<>]/.test(command))) return fail('Введи команду до 160 символов без разметки.');
+    const labelName = ' → ' + t.name;
+    const resistanceKey = normalize(t.npc?.name || t.name);
+    if (s.abilityResistance.some(x => x.name === resistanceKey && x.key === a.key && x.until > turnKey(s))) return fail('Цель ещё сопротивляется этому заклинанию.');
+    const power = Number(t.npc?.skills?.resolve ?? t.npc?.resolve ?? t.holder.power ?? 2);
+    const dc = Math.min(15, Math.max(6, 7 + (Number.isFinite(power) ? power : 2) + (E.DIFFICULTY[s.difficulty]?.dc ?? 0)));
+    const check = { skill: 'lore', dc, mod: E.modifier(state, 'lore') + a.rank - 1, adv: E.hasAdvantage(state, 'lore') };
+    return { s, a, t, mode, labelName, command, resistanceKey, check };
 }
 
 // Ability checks are binary. Double ones always fail, even with a large modifier.
@@ -158,10 +151,8 @@ function passes({ dc, mod }, [x, y]) {
 }
 
 export function preview(state, input) {
-    const { a, check, text, treatment } = planCast(state, input);
+    const { a, check, text } = planCast(state, input);
     if (!a) return { available: false, text };
-    const cost = treatment ? ' · расходуется ' + treatment[0] : '';
-    if (!check) return { available: true, text: 'Без броска' + cost };
     let wins = 0;
     for (let x = 1; x <= 6; x++) for (let y = 1; y <= 6; y++) {
         if (check.adv) {
@@ -169,21 +160,17 @@ export function preview(state, input) {
         } else wins += Number(passes(check, [x, y]));
     }
     const percent = Math.round(100 * wins / (check.adv ? 216 : 36));
-    return { available: true, percent, text: E.SKILLS[check.skill].ru + ' · сложность ' + check.dc + ' · ' + percent + '%' + cost };
+    return { available: true, percent, text: E.SKILLS[check.skill].ru + ' · сложность ' + check.dc + ' · ' + percent + '%' };
 }
 
 export function cast(state, input, { rng = Math.random, userName = '' } = {}) {
     const plan = planCast(state, input);
-    const { s, a, t, mode, labelName, treatment, resistanceKey, check } = plan;
+    const { s, a, t, mode, labelName, command, resistanceKey, check } = plan;
     if (!a) return plan;
+    s.castKeys = [...(s.abilityUsedAt === turnKey(s) ? s.castKeys : []), a.key];
     s.abilityUsedAt = turnKey(s);
     E.strain(s, a.cost, null);
-    if (a.magical) s.abilityResistance = [...s.abilityResistance.filter(x => x.until > turnKey(s)), { name: resistanceKey, until: turnKey(s) + 2 }].slice(-30);
-    if (treatment) {
-        E.useItem(s, treatment[0], 1);
-        E.markInventoryAction(s, treatment[0], 'use');
-    }
-    let detail = '−' + a.cost + ' ⚡' + (treatment ? ' · −1 ' + treatment[0] : '');
+    let detail = '−' + a.cost + ' ⚡';
     const finish = (ok, message) => {
         const text = a.name + labelName + ': ' + message + '.';
         s.journal = [...(s.journal || []), { turn: s.turn, time: s.time, text, sub: detail, tone: ok ? 'info' : 'bad' }].slice(-80);
@@ -197,20 +184,17 @@ export function cast(state, input, { rng = Math.random, userName = '' } = {}) {
         s.log = [{ ...check, dice, total, label_ru: a.name + labelName, outcome: ok ? 'success' : 'fail' }, ...s.log].slice(0, 30);
         detail = '🎲 ' + best.join(' + ') + (check.mod < 0 ? ' − ' : ' + ') + Math.abs(check.mod)
             + ' = ' + total + ' / ' + check.dc + ' · ' + detail;
-        if (!ok) return finish(false, a.magical ? 'цель сопротивилась' : 'не удалось');
+        if (!ok) {
+            s.abilityResistance = [...s.abilityResistance.filter(x => x.until > turnKey(s)), { name: resistanceKey, key: a.key, until: turnKey(s) + 2 }].slice(-30);
+            return finish(false, 'цель сопротивилась');
+        }
     }
-    if (a.magical) {
-        const entry = ST.addAbility(t.holder, a.key, { left: a.turns, by: userName, variant: mode, detail: a.options?.[mode]?.[1] });
-        if (!entry) return result(state, 'Эффект не может быть наложен.');
-        if (t.npc && t.npc !== t.holder) t.npc.statuses = ST.listOf(t.holder).map(x => E.clone(x));
-    } else if (a.key === 'escape') {
-        ST.remove(s, 'bound');
-    } else if (a.key === 'aid') {
-        ST.remove(t.holder, 'bleeding');
-        if (t.npc && t.npc !== t.holder) ST.remove(t.npc, 'bleeding');
-    } else if (a.check) {
-        s.abilityPrep = { kind: a.check, target: t?.name || '', until: turnKey(s) + a.turns };
-    }
+    const entry = ST.addAbility(t.holder, a.key, { left: a.turns, by: userName, variant: mode, detail: command || a.options?.[mode]?.[1] });
+    if (!entry) return result(state, 'Эффект не может быть наложен.');
+    if (t.npc && t.npc !== t.holder) t.npc.statuses = ST.listOf(t.holder).map(x => E.clone(x));
+    s.abilities.find(x => x.key === a.key).xp = a.xp + 1;
+    detail += ' · +1 к мастерству';
+    if ([5, 10].includes(a.xp + 1)) detail += ' · ранг ' + (a.rank + 1);
     return finish(true, 'сработало' + (a.turns ? ' (' + ST.turnLabel(a.turns) + ')' : ''));
 }
 
@@ -234,19 +218,17 @@ export async function appendReceipt(c, outcome) {
 }
 
 export function parseCast(text) {
-    const [id, target, value] = String(text || '').split(/[;|]/u, 3).map(x => x.trim());
+    const [id, target, ...parts] = String(text || '').split(/[;|]/u).map(x => x.trim());
+    const value = parts.join('; ');
     const rule = Object.entries(RULES).find(([key, r]) => normalize(key) === normalize(id) || normalize(r.name) === normalize(id));
     const option = rule && Object.entries(rule[1].options || {}).find(([k, [title]]) => normalize(k) === normalize(value) || normalize(title) === normalize(value));
+    if (rule?.[0] === 'hypnosis' && value && !option) return { id, target, option: 'custom', command: value };
     return { id, target, option: option?.[0] ?? value };
 }
 
 /** Preselect only an unambiguous target or the explicitly selected combat target. */
 export function targetChoices(state, ability) {
-    if (!ability.magical && !ability.target) return { rows: [], selected: '' };
-    const people = targets(state);
-    const rows = people.map(x => ({ value: x.name, label: x.name, holder: x.holder }));
-    if (ability.key === 'aid') rows.unshift({ value: 'self', label: 'Себя', holder: state });
-    const possible = rows.filter(x => ability.key !== 'aid' || ST.has(x.holder, 'bleeding'));
-    const selected = possible.length === 1 ? possible[0] : possible.find(x => x.value === state.enc?.target);
+    const rows = targets(state).map(x => ({ value: x.name, label: x.name, holder: x.holder }));
+    const selected = rows.length === 1 ? rows[0] : rows.find(x => x.value === state.enc?.target);
     return { rows, selected: selected?.value || '' };
 }

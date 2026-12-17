@@ -585,6 +585,14 @@ export function choosePerk(state, id) {
 /** Fills in fields added after a save was made. */
 export function ensureState(s) {
     if (!Array.isArray(s.abilities)) s.abilities = [];
+    const retired = ['aim', 'guard', 'escape', 'aid', 'distract'];
+    s.abilities = s.abilities.filter(a => a && !retired.includes(a.key));
+    if (s.abilityWorld?.offers?.some(o => retired.includes(o.key))) {
+        s.abilityWorld = { magic: true, offers: s.abilityWorld.offers.filter(o => !retired.includes(o.key)) };
+    }
+    for (const spell of s.abilities) {
+        if (spell.id !== spell.key && !s.abilityWorld?.offers?.some(o => o.id === spell.id && o.key === spell.key)) spell.id = spell.key;
+    }
     if (!Array.isArray(s.abilityResistance)) s.abilityResistance = [];
     if (!Number.isInteger(s.storySteps)) s.storySteps = 0;
 
@@ -1379,9 +1387,9 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     const preventsSensitivityGain = id => id === 'charmed' || ['act', 'move'].includes(ST.STATUSES[id]?.block);
     const sensitivityRestricted = holder => ST.listOf(holder).some(status => preventsSensitivityGain(status.id))
         || [...(previousConditions.get(holder) ?? [])].some(preventsSensitivityGain);
-    for (const n of Array.isArray(report.npcs) ? report.npcs.slice(0, 6) : []) {
+    for (const n of Array.isArray(report.npcs) ? report.npcs.slice(0, 32) : []) {
         const name = String(n?.name || '').trim();
-        if (!name || name.length > 40) continue;
+        if (!name || name.length > 100 || Object.hasOwn(Object.prototype, name.toLowerCase())) continue;
         let npc = resolveNpc(s, name, { learn: true });
         const key = npc ? keyOf(s, npc) : name.toLowerCase();
         if (!npc) {
@@ -1683,7 +1691,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
         const npc = findPresent(name);
         return npc && !affected(npc, 'asleep') && !affected(npc, 'ability:dream') ? npc : null;
     };
-    for (const row of Array.isArray(report.npcs) ? report.npcs.slice(0, 6) : []) {
+    for (const row of Array.isArray(report.npcs) ? report.npcs.slice(0, 32) : []) {
         const npc = aware(row?.name);
         if (!npc) continue;
         for (const fact of (Array.isArray(row.learned_about) ? row.learned_about : []).slice(0, 3)) {
@@ -1882,7 +1890,7 @@ export function narratorBlock(state0, {
     const present = Object.entries(state.npcs).filter(([, npc]) => npc.present);
     if (present.length) {
         lines.push(`Characters present (how they feel about ${userName} right now; let it drive their behaviour; dialogue colour):`);
-        for (const [npcKey, npc] of present.slice(0, 4)) lines.push(`- ${npcLine(npc, userName, state, { playerText, narration, npcKey })}`);
+        for (const [npcKey, npc] of present.slice(0, 12)) lines.push(`- ${npcLine(npc, userName, state, { playerText, narration, npcKey })}`);
     }
     if (record) {
         const o = OUTCOMES[record.outcome];
@@ -1964,7 +1972,7 @@ export function stateSummary(state0) {
     const clocks = state.clocks.map(c => `${c.name} (${c.kind}) ${c.filled}/${c.size}`).join('; ') || 'none';
     const goals = state.goals.filter(g => g.status === 'active').map(g => g.title).join('; ') || 'none';
     const ro = readyOpts(state);
-    const npcs = Object.values(state.npcs).slice(-8).map(n => {
+    const npcs = Object.values(state.npcs).sort((a, b) => Number(!!b.present) - Number(!!a.present) || (b.seen || 0) - (a.seen || 0)).slice(0, 16).map(n => {
         const r = readiness(n, ro);
         return `${n.name} (${tierOf(n.trust).en}, trust ${n.trust}, affection ${n.affection}, attraction ${n.attraction}, arousal ${n.lust}, openness ${n.openness}, intimacy reached: ${STAGE_IDS[r.reached]}, willing now up to: ${STAGE_IDS[r.ready]}${n.experience ? `, ${n.experience}` : ''})`;
     }).join('; ') || 'none';

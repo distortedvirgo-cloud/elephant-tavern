@@ -48,3 +48,15 @@ test('an optional block can be disabled in a proposal and restored from backup',
     assert.equal(prepareRestore(edit, old, false, P.varsOf, P.optionalTone(id)).status, 'restore');
     assert.equal(prepareRestore(edit, old, false, P.varsOf, P.optionalTone('referee')).status, 'incompatible');
 });
+
+test('structured helper separates reasoning from final JSON and supplies the editable format', async t => {
+    const { callHelper } = await import('../public/scripts/elephant/stage/helper.js');
+    const before = globalThis.SillyTavern;
+    t.after(() => { if (before) globalThis.SillyTavern = before; else delete globalThis.SillyTavern; });
+    globalThis.SillyTavern = { getContext: () => ({ generateRaw: async ({ prompt }) => {
+        assert.ok(prompt[0].content.includes(P.render('helper_json')));
+        return '<think>{"incorrect":true}</think>{"npcs":[]}';
+    } }) };
+    const text = await callHelper({ allowMainModel: true }, 'tracker', 'scene', 500, { json: true });
+    assert.deepEqual(JSON.parse(text), { npcs: [] });
+});

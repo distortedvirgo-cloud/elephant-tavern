@@ -45,10 +45,10 @@ test('world offers use exactly five distinct, whitelisted effects and never inhe
     assert.equal(custom.length, 5);
     assert.equal(custom[0].turns, 4);
     assert.equal(custom[0].cost, 2);
-    assert.equal(A.worldRules({ magic: true, offers }, 'A world without magic').magic, false);
+    assert.equal(A.worldRules({ magic: true, offers }, 'A world without magic').magic, true);
     assert.equal(A.worldRules({ magic: true, offers: [...offers.slice(0, 4), { key: '__proto__', name: 'Слом' }] }, '').offers.length, 0);
-    assert.equal(A.catalog(make('A modern crime drama')).some(x => x.magical), false);
-    assert.equal(A.catalog(make()).some(x => x.key === 'dream'), false);
+    assert.equal(A.catalog(make('A modern crime drama')).every(x => x.magical), true);
+    assert.equal(A.catalog(make()).some(x => x.key === 'dream'), true);
 });
 
 test('rejected use is free; a resisted valid cast costs energy and locks additional casts until a real turn', () => {
@@ -66,7 +66,7 @@ test('rejected use is free; a resisted valid cast costs energy and locks additio
     assert.match(cast(step(fail.state), 'paralysis').text, /сопротивляется/);
 });
 
-test('all five spells use longer fixed timers, with no free progress from the receipt, and cannot stack', () => {
+test('all five spells use longer fixed timers, with no free progress from the receipt, and support independent overlapping timers', () => {
     for (const [id, turns, mode] of [['hypnosis', 4, 'freeze'], ['paralysis', 3], ['shift', 5, 'panic'], ['phantom', 4, 'steps'], ['lapse', 5]]) {
         let s = learn(make(), id, mode);
         s = learn(s, id === 'paralysis' ? 'lapse' : 'paralysis');
@@ -76,7 +76,10 @@ test('all five spells use longer fixed timers, with no free progress from the re
         let after = E.ensureState(JSON.parse(JSON.stringify(res.state)));
         assert.equal(after.turn, s.turn);
         assert.equal(ST.chips(after.npcs.mara)[0].left, turns);
-        assert.match(cast(step(after), id === 'paralysis' ? 'lapse' : 'paralysis').text, /уже действует контроль/);
+        const combo = cast(after, id === 'paralysis' ? 'lapse' : 'paralysis');
+        assert.equal(combo.ok, true);
+        assert.equal(ST.listOf(combo.state.npcs.mara).length, 2);
+        assert.equal(cast(step(combo.state), id, 'Мара', mode).spent, false);
         after = step(after, false);
         assert.equal(ST.chips(after.npcs.mara)[0].left, turns);
         for (let count = 0; count < turns; count++) after = step(after);
@@ -106,31 +109,37 @@ test('paralysis disables the model fighter as well as being visible on the NPC c
     assert.equal(ST.chips(next.enc.participants[0])[0].left, 2);
 });
 
-test('prepared techniques modify and consume only the appropriate roll', () => {
-    const s = cast(learn(make(), 'aim'), 'aim').state;
-    const c = { skill: 'might', target: 'Мара', action_en: 'attack', dc: 8, position: 'risky' };
-    assert.equal(E.rollSetup(s, c).mod, E.rollSetup(make(), c).mod + 2);
-    assert.equal(E.preparedBonus(s, 'attack', 'Олег'), 0);
-    assert.ok(E.resolveCheck(s, { ...c, action_en: 'lift a rock' }, { dice: [4, 4] }).state.abilityPrep);
-    assert.equal(E.resolveCheck(s, c, { dice: [4, 4] }).state.abilityPrep, null);
+test('physical skills refund their slots and saved spells keep progress', () => {
+    const s = make();
+    s.abilities = [{ id: 'guard', key: 'guard' }, { id: 'world-3', key: 'truth', xp: 7 }];
+    E.ensureState(s);
+    assert.equal(A.picks(s), 1);
+    assert.equal(A.learned(s, 'truth').rank, 2);
+    assert.equal(A.learn(s, 'guard'), null);
 });
 
-test('first aid consumes a treatment and removes only bleeding, and Escape cannot remove timed paralysis', () => {
-    const s = learn(make(), 'aid');
-    ST.add(s, 'bleeding');
-    ST.add(s, 'poisoned');
-    s.harm = 2;
-    E.addItem(s, { name: 'Бинт', qty: 1, effect: 'heal' });
-    const res = cast(s, 'aid', 'self');
-    assert.equal(res.ok, true, res.text);
-    assert.equal(res.state.harm, 2);
-    assert.equal(ST.has(res.state, 'poisoned'), true);
-    assert.equal(ST.has(res.state, 'bleeding'), false);
-    assert.equal(res.state.items.includes('Бинт'), false);
-    const escape = learn(make(), 'escape');
-    ST.add(escape, 'bound');
-    ST.add(escape, 'paralyzed');
-    assert.equal(cast(escape, 'escape').spent, false);
+test('each spell levels independently after successful casts', () => {
+    let s = learn(learn(make(), 'truth'), 'mirror');
+    for (let i = 0; i < 10; i++) {
+        const res = cast(s, 'truth');
+        assert.ok(res.ok);
+        s = res.state;
+        s.stress = 0;
+        for (let j = 0; j < 6; j++) s = step(s);
+    }
+    assert.equal(A.learned(s, 'mirror').rank, 1);
+    assert.equal(A.learned(s, 'truth').cost, 1);
+    assert.equal(ST.listOf(cast(s, 'truth').state.npcs.mara)[0].left, 6);
+});
+
+test('custom command survives serialization and silence remains active', () => {
+    const s = learn(learn(make(), 'hypnosis'), 'silence');
+    const order = A.parseCast('Гипноз ; Мара ; Иди к окну');
+    const res = A.cast(s, order, good);
+    assert.ok(res.ok);
+    const next = cast(JSON.parse(JSON.stringify(res.state)), 'silence');
+    assert.match(E.conditionsLine(next.state), /Иди к окну/);
+    assert.match(ST.speechRule(next.state.npcs.mara), /no audible/);
 });
 
 test('manual receipt writes exactly one character-labelled line and saves, without asking the narrator', async () => {
@@ -156,28 +165,34 @@ test('manual receipt writes exactly one character-labelled line and saves, witho
 test('quick menu preselects only a single target or an encounter selection', () => {
     const s = make();
     const ability = key => A.choices(s).find(x => x.key === key);
-    assert.equal(A.targetChoices(s, ability('aim')).selected, 'Мара');
+    assert.equal(A.targetChoices(s, ability('truth')).selected, 'Мара');
     s.npcs.oleg.present = true;
-    assert.equal(A.targetChoices(s, ability('aim')).selected, '');
+    assert.equal(A.targetChoices(s, ability('truth')).selected, '');
     const duel = X.startEncounter(s, { kind: 'combat', partner: 'Олег' });
-    assert.equal(A.targetChoices(duel, ability('aim')).selected, 'Олег');
-    assert.equal(A.targetChoices(s, ability('guard')).rows.length, 0);
-    ST.add(s, 'bleeding');
-    assert.equal(A.targetChoices(s, ability('aid')).selected, 'self');
-    ST.add(s.npcs.mara, 'bleeding');
-    assert.equal(A.targetChoices(s, ability('aid')).selected, '');
+    assert.equal(A.targetChoices(duel, ability('truth')).selected, 'Олег');
 });
 
-test('one visible choice per effect, preserving learned names and aliases', () => {
-    const s = learn(make(), 'guard');
-    s.abilityWorld = A.worldRules({ magic: false, offers: ['guard', 'aim', 'escape', 'aid', 'distract']
-        .map((key, i) => ({ key, name: 'Приём ' + i })) }, '');
-    const list = A.choices(s);
-    assert.equal(list.length, 5);
-    assert.equal(list.find(x => x.key === 'guard').id, 'guard');
-    const next = learn(s, 'world-2');
-    assert.equal(A.learned(next, 'Точный удар').id, 'world-2');
-    assert.equal(A.learned(next, 'Приём 1').id, 'world-2');
-    assert.equal(A.learned(next, 'aim').id, 'world-2');
-    assert.equal(A.learned(next, 'escape'), null);
+test('a renamed spell is available by either name', () => {
+    const s = make();
+    s.abilityWorld = A.worldRules({ offers: ['truth', 'mirror', 'shift', 'echo', 'dream'].map((key, i) => ({ key, name: 'Чары ' + i })) });
+    const next = learn(s, 'world-1');
+    assert.equal(A.learned(next, 'Печать правды').id, 'world-1');
+    assert.equal(A.learned(next, 'Чары 0').key, 'truth');
+    assert.equal(A.choices(next).filter(a => a.key === 'truth').length, 1);
+});
+
+test('the tracker no longer loses the seventh contact', () => {
+    const npcs = Array.from({ length: 10 }, (_, i) => ({ name: 'Стражник ' + i, present: true }));
+    const { state } = E.applyReport(make(), { npcs });
+    assert.ok(E.resolveNpc(state, 'Стражник 9')?.present);
+});
+
+test('all available spells have working status definitions and independent timers', () => {
+    for (const a of A.choices(make())) {
+        const mode = Object.keys(a.options || {})[0];
+        const s = learn(make(), a.id, mode);
+        const res = cast(s, a.id, 'Мара', mode);
+        assert.ok(res.ok, a.id);
+        assert.equal(ST.chips(res.state.npcs.mara)[0].left, a.turns);
+    }
 });

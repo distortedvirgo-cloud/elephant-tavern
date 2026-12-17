@@ -57,6 +57,12 @@ export function customStatus(change) {
 }
 
 const abilityStatuses = Object.freeze({
+    whisper: { noun: 'Мыслеречь', icon: '💭', left: 5, can: 'exchange deliberate thoughts privately with the caster while conscious. No mind reading. Bystanders cannot hear either side' },
+    empathy: { noun: 'Эмпатия', icon: '💗', left: 4, can: 'transmit the strongest current emotion to the caster without revealing its cause, memories or secrets' },
+    mirror: { noun: 'Зеркало', icon: '🪞', left: 3, can: 'mirror the caster’s gestures and facial expressions when seen and physically possible' },
+    tongues: { noun: 'Общий язык', icon: '🌐', left: 6, can: 'understand the caster and be understood by them in their own languages. Keep dialogue in the original language' },
+    silence: { noun: 'Печать тишины', icon: '🔇', left: 3, can: 'communicate only without sound' },
+    truth: { noun: 'Печать правды', icon: '⚖️', left: 4, can: 'say only what they believe true or remain silent. No extra knowledge' },
     hypnosis: { noun: 'Гипноз', icon: '🌀', block: 'attack', left: 4, get can() { return renderPrompt('ability_hypnosis'); } },
     paralysis: { noun: 'Паралич', icon: '🧊', block: 'act', left: 3, open: true, can: 'perceive, but cannot move, speak, act or defend physically' },
     shift: { noun: 'Сдвиг сознания', icon: '🌫️', left: 5, get can() { return renderPrompt('ability_shift'); } },
@@ -110,6 +116,7 @@ export const cannotLeave = (holder) => ['act', 'move'].includes(blockOf(holder))
 export function speechRule(holder) {
     if (has(holder, 'asleep') || has(holder, 'ability:dream')) return 'silent and unaware for the full remaining duration. No waking, whispered replies, or sleep-talking';
     if (has(holder, 'stunned')) return 'no coherent speech until recovered. Show involuntary reactions or silence';
+    if (has(holder, 'ability:silence')) return 'no audible speech or whispering';
     if (has(holder, 'charmed')) {
         const controller = listOf(holder).find(status => status.id === 'charmed')?.by;
         return `silent by default. No spontaneous speech, explanations, questions or conversation. A short utterance is possible only if ${controller || 'the person controlling the hypnosis'} explicitly gives an in-story command to speak and the character can physically speak`;
@@ -138,7 +145,7 @@ export function addAbility(holder, key, { left, by = '', variant = '', detail = 
     const rule = abilityDefinition(id);
     if (!holder || !rule || !modelDuration(left) || has(holder, id)) return null;
     holder.statuses = listOf(holder);
-    const entry = { id, left: Math.min(left, rule.left), duration: Math.min(left, rule.left), by: effectText(by), variant, detail: effectText(detail) };
+    const entry = { id, left: Math.min(left, rule.left + 2), duration: Math.min(left, rule.left + 2), by: effectText(by), variant, detail: effectText(detail) };
     holder.statuses.push(entry);
     return entry;
 }
@@ -171,7 +178,7 @@ export function tick(holder, turn) {
         s.duration = Math.max(Number(s.duration) || definition(s).left, Number(s.left));
         if (typeof turn !== 'number' || s.startedAt !== turn) {
             s.left = Number(s.left) - 1;
-            if (s.id === 'ability:hypnosis' && ['drop', 'back'].includes(s.variant)) s.settled = true;
+            if (s.id === 'ability:hypnosis' && ['drop', 'back', 'answer'].includes(s.variant)) s.settled = true;
         }
         if (s.left > 0) return true;
         ended.push(s.id);
@@ -186,7 +193,7 @@ export const chips = (holder, { fem = false } = {}) => listOf(holder).map(s => {
     return {
         id: s.id, icon: d.icon, ru: fem ? d.fem : d.ru, name: d.noun,
         left: Number(s.left), duration: Math.max(Number(s.duration) || d.left, Number(s.left)),
-        effect: effectRu[s.id] ?? d.effectRu, cure: d.cure,
+        effect: s.variant === 'custom' ? s.detail : effectRu[s.id] ?? d.effectRu, cure: d.cure,
     };
 });
 /** For prompts: "Mara is bound (5 more turns): can only talk…". */
