@@ -204,6 +204,7 @@ export function parseSceneJson(text) {
             changed: Boolean(o.changed),
             source: 'llm',
         };
+        if (o.direction) Object.defineProperty(scene, 'direction', { value: o.direction });
         return scene;
     } catch {
         return null;

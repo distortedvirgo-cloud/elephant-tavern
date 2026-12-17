@@ -1149,3 +1149,41 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 }
 .eg-ability-controls [data-command] { width:100%; min-width:0; padding:10px; color:#fff; background:#17161e; border:1px solid #ffffff30; border-radius:10px }
 .eg-ability-controls [data-command][hidden] { display:none }
+
+/* Transient story seals, above chat and below interactive sheets. */
+.eg-flourish, .eg-rays { pointer-events:none; user-select:none }
+.eg-flourish {
+    position:fixed; z-index:4100; inset:0; display:flex; flex-direction:column; align-items:center;
+    padding-top:clamp(74px,29dvh,350px); color:var(--ink);
+    background:radial-gradient(ellipse at 50% 40%,#11101bd4,transparent 52%);
+    animation:eg-seal-life 1.6s both;
+}
+.eg-seal { width:min(144px,38vw,25dvh); position:relative; aspect-ratio:1; flex:none }
+.eg-seal svg { display:block; width:100%; filter:drop-shadow(0 0 6px var(--ink)); animation:eg-seal-arrive .48s cubic-bezier(.15,.83,.3,1.25) both }
+.eg-orbit { transform-origin:80px 80px; animation:eg-orbit 1.55s cubic-bezier(.1,.64,.32,1) both }
+.eg-rune { stroke-dasharray:1; animation:eg-inscribe .55s ease-out both }
+.eg-seal i { position:absolute; left:50%; top:50%; width:2px; height:9px; border-radius:50%; background:currentColor; box-shadow:0 0 7px currentColor; animation:eg-spark 1s var(--delay) both }
+.eg-flourish strong { margin-top:12px; max-width:85vw; text-align:center; font:600 16px/1.3 var(--et-interface-font,sans-serif); overflow-wrap:anywhere; color:#fff; background:linear-gradient(90deg,transparent,#16121fea 18% 82%,transparent); padding:7px 28px; animation:eg-caption .4s .14s both }
+.eg-flourish[data-kind="warning"] .eg-orbit, .eg-flourish[data-kind="fracture"] .eg-orbit { animation-direction:reverse }
+.eg-flourish[data-kind="bond"] .eg-seal svg { animation:eg-pair 650ms ease-in-out 2 }
+@keyframes eg-pair { 40% { transform:scale(1.13) } }
+@keyframes eg-seal-life { 0%,100% { opacity:0 } 14%,66% { opacity:1 } }
+@keyframes eg-seal-arrive { from { transform:scale(.4) translateY(24px) } }
+@keyframes eg-caption { from { opacity:0; transform:translateY(8px) } }
+@keyframes eg-orbit { from { transform:rotate(-135deg) } to { transform:rotate(40deg) } }
+@keyframes eg-inscribe { from { stroke-dashoffset:1 } to { stroke-dashoffset:0 } }
+@keyframes eg-spark {
+    from { opacity:0; transform:rotate(var(--angle)) translateY(-25px) }
+    30% { opacity:1 }
+    to { opacity:0; transform:rotate(var(--angle)) translateY(calc(-1 * var(--reach))) scaleY(.1) }
+}
+.eg-dice:has(.eg-rays) { position:relative; isolation:isolate }
+.eg-rays { position:absolute; inset:0; border-radius:inherit; overflow:hidden; z-index:-1; animation:eg-rays-life 1.1s both; box-shadow:inset 0 0 18px var(--ink) }
+.eg-rays::before { content:""; position:absolute; inset:-120%; background:repeating-conic-gradient(var(--ink) 0deg 1deg,transparent 1.5deg 13deg); mask-image:radial-gradient(transparent 8%,black 26%); animation:eg-orbit 1.1s ease-out; transform-origin:center }
+.eg-rays[data-outcome="near"]::before { background:repeating-linear-gradient(115deg,var(--ink) 0 2px,transparent 2px 20px); animation:eg-slide 1s ease-out }
+.eg-rays[data-outcome="success"]::before { background:linear-gradient(110deg,transparent 43%,var(--ink),transparent 57%); animation:eg-slide .95s ease-out }
+.eg-rays[data-outcome="fail"]::before { background:none }
+.eg-rays[data-outcome="disaster"]::before { animation-direction:reverse }
+@keyframes eg-slide { from { transform:translateX(-35%) } to { transform:translateX(35%) } }
+@keyframes eg-rays-life { 0%,100% { opacity:0 } 20% { opacity:.55 } }
+@media (prefers-reduced-motion:reduce) { .eg-flourish, .eg-rays { display:none } }

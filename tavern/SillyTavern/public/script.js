@@ -1813,6 +1813,10 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
         }
     }
 
+    // Strip invisible role hints before Markdown can treat them as HTML blocks.
+    if (!isSystem && !isUser && !isReasoning && typeof mes === 'string') {
+        mes = mes.replace(/([^\s])[^\S\n]*?(?=<!--\s*actor\b)/gi, '$1\n\n').replace(/<!--\s*actor\b[^<>]*?-->/gi, '');
+    }
     mesForShowdownParse = mes;
 
     // Force isSystem = false on comment messages so they get formatted properly

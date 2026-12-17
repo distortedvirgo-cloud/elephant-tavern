@@ -1,3 +1,5 @@
+import { cleanDirection, directionPrompt, readReport } from '../voices/direction.js';
+import { clearSign, rollSign, showSign, spellSign, storySign } from './flourish.js';
 import { visibleText } from '../stage/visible.js';
 import { feelings, routes, phases, hazards } from './routes.js';
 import { sensitivityRows } from './sensitivity.js';
@@ -52,6 +54,10 @@ const stageSettings = () => ctx().extensionSettings?.elephant_stage ?? {};
 
 function gameMotion() {
     return S().juice && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function accentsEnabled() {
+    return gameMotion() && stageSettings().effects !== false;
 }
 
 function meta() {
@@ -438,11 +444,11 @@ async function onReply(mesId, reportReady) {
         setHudBusy(true);
         try {
             const econP = base.econ ? null : fetchEcon(base);
-            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster')].join('\n'),
-                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), base.eroge ? 4400 : 3400, { json: true, requireComplete: true });
+            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), directionPrompt(ss)].join('\n'),
+                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 800 : 0), { json: true, requireComplete: true });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
-            report = E.parseJsonLine(out);
+            report = readReport(out, E.parseJsonLine);
         } catch (e) {
             log('extractor failed', e);
         } finally {
@@ -474,13 +480,17 @@ async function onReply(mesId, reportReady) {
     if (!candidate || opening) delete state.dismissedEncounter;
     if (opening) state = X.startEncounter(state, opening);
     journal(state, notes);
-    writeSnapshot(mesId, { state, notes, events });
+    writeSnapshot(mesId, { state, notes, events, direction: cleanDirection(report?.direction, reply) });
     reportReady();
     await c.saveChat();
     // Toasts, banners and the HUD change land with the (translated) text, not before it.
     await whenRevealed();
     if (!sameReply() || c.chat.at(-1) !== msg) return;
     renderHud(state);
+    globalThis.ElephantCore?.voices?.refresh?.(mesId, true);
+    if (!opening && !finished && !events.length && accentsEnabled()) {
+        showSign(...storySign(notes, base.location, state.location));
+    }
     if ($('#eg-state.eg-open .eg-tab.eg-on[data-tab="people"]').length) {
         const panel = $('#eg-state .eg-sheet-body');
         const top = panel.scrollTop();
@@ -1304,6 +1314,7 @@ function showCheckCard(state, v) {
 
 function juiceOutcome(outcome) {
     if (!gameMotion()) return;
+    if (accentsEnabled()) rollSign(outcome);
     const st = globalThis.ElephantStage;
     switch (outcome) {
         case 'crit': st?.playEvents?.(['magic']); haptic('heartbeat'); break;
@@ -1481,6 +1492,10 @@ async function executeAbility(input, { intercept = false } = {}) {
         if (!intercept && !res.spent) { toast().info(res.text); return; }
         await A.appendReceipt(c, res);
         if (ctx().chat !== c.chat || ctx().getCurrentChatId() !== chatId) return;
+        if (res.spent && accentsEnabled()) {
+            const spell = A.learned(state, input.id);
+            if (spell) showSign(spellSign(spell.key, res.ok), res.ok ? spell.name : 'Сопротивление');
+        }
         renderHud(res.state);
         renderEnc(res.state);
     } finally { abilityBusy = false; }
@@ -2407,7 +2422,7 @@ export async function init() {
     const c = ctx();
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
-    ev.on(et.CHAT_CHANGED, () => { if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
+    ev.on(et.CHAT_CHANGED, () => { clearSign(); if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
     ev.on(et.CHAT_COMPLETION_PROMPT_READY, protectStoryPrompt);
     ev.on(et.GENERATE_AFTER_COMBINE_PROMPTS, protectStoryPrompt);
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {

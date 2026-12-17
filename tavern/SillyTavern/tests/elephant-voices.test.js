@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { voiceIndex, identify } from '../public/scripts/elephant/voices/bubbles.js';
+import { cleanDirection, directionPrompt, readReport } from '../public/scripts/elephant/voices/direction.js';
+import { parseSceneJson } from '../public/scripts/elephant/stage/scene.js';
+
+const voices = voiceIndex({ a: { name: 'Мира', color: 'ffbbbb' } }, '<!--voice Лев=#aaCCff-->');
+
+test('actor markers take priority, even for explicit anonymous narration', () => {
+    assert.equal(identify('Something happened.', '#ffbbbb', 'Лев', '', voices), 'Лев');
+    assert.equal(identify('Мира подошла.', '#ffbbbb', '', 'Мира', voices), '');
+    assert.equal(identify('За дверью стало тихо.', '', undefined, undefined, voices), '');
+});
+
+test('legacy dialogue supports names, voice colors and helper fallback', () => {
+    assert.equal(identify('«Кто там?»', '#aaccff', undefined, 'Мира', voices), 'Лев');
+    assert.equal(identify('Мира: Подожди!', '', undefined, '', voices), 'Мира');
+    assert.equal(identify('Лев замер.', '', undefined, undefined, voices), 'Лев');
+    assert.equal(identify('Он остановился.', '', undefined, 'Лев', voices), 'Лев');
+    const ambiguous = voiceIndex({}, '<!--voice One=#ff0033--><!--voice Two=#ff0033-->');
+    assert.equal(identify('...', 'ff0033', undefined, undefined, ambiguous), '');
+});
+
+test('decoration is bound to the exact reply and only accepts bounded fields', () => {
+    const raw = { beat: 200, art: 'a'.repeat(1801), cast: ['Лев', '<script>'], fx: 'other', overlay: 'true' };
+    const plan = cleanDirection(raw, 'One');
+    assert.notEqual(plan.hash, cleanDirection(raw, 'Two').hash);
+    assert.deepEqual(plan.cast, ['Лев', '']);
+    assert.equal(plan.fx + plan.art, '');
+    assert.equal(plan.beat, 0);
+    assert.equal(plan.overlay, false);
+});
+
+test('art is optional, a damaged final decoration does not invalidate scene state', () => {
+    const parsed = readReport('{"location":"Крыша","direction":{"cast":["Лев"]}}', parseSceneJson);
+    assert.equal(parsed.direction.cast[0], 'Лев');
+    assert.ok(!JSON.stringify(parsed).includes('direction'));
+    assert.equal(readReport('{"location":"Крыша","direction":{"art":"<bad"}', parseSceneJson).location, 'Крыша');
+    assert.equal(readReport('broken', parseSceneJson), null);
+    assert.equal(directionPrompt({ separateVoices: false }), '');
+    assert.ok(!directionPrompt({ effects: false }).includes('svg'));
+    assert.ok(directionPrompt({}).includes('svg'));
+});

@@ -10,6 +10,7 @@
  *
  * Only SillyTavern.getContext() and a couple of stable utils are used.
  */
+import { cleanDirection, directionPrompt, readReport } from '../voices/direction.js';
 import { MODULE, ctx, toast, log, listProfiles, helperProfileId, hasHelper, callHelper, loadHelperModels, memoryState, currentCharacter, haptic, inApp, whenRevealed } from './helper.js';
 import { Effects, AMBIENT_PRESETS } from './effects.js';
 import { MOODS, MOOD_IDS, heuristicScene, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
@@ -25,6 +26,8 @@ const NEGATIVE_V2 = 'worst quality, low quality, artist name, blurry, jpeg artif
 const DEFAULTS = {
     shell: true,
     effects: true,
+    separateVoices: true,
+    storyArt: true,
     intensity: 1,
     sound: true,
     soundVol: 0.6,
@@ -723,11 +726,24 @@ async function readScene(mesId, { force = false } = {}) {
     if (s.sceneLLM && hasHelper(s)) {
         const seq = ++sceneSeq;
         try {
+            const original = msg.mes;
+            const swipe = msg.swipe_id;
+            const instructions = directionPrompt(s);
             const out = await callHelper(s, 'You are a precise scene classifier. Output only JSON.',
-                scenePrompt({ message: String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }), 160, { json: true });
-            const parsed = parseSceneJson(out);
+                scenePrompt({ message: String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 960 : 160, { json: true });
+            const parsed = readReport(out, parseSceneJson);
             await whenRevealed();
+            if (ctx().chat?.[mesId] !== msg || msg.mes !== original || msg.swipe_id !== swipe) return;
             if (parsed && seq === sceneSeq) {
+                const direction = instructions && cleanDirection(parsed.direction, original);
+                if (direction) {
+                    msg.extra ??= {};
+                    msg.extra.etDirection = direction;
+                    const variant = msg.swipe_info?.[swipe ?? 0];
+                    if (variant) { variant.extra ??= {}; variant.extra.etDirection = direction; }
+                    globalThis.ElephantCore?.voices?.refresh?.(mesId, true);
+                    c.saveChat().catch(e => log('scene save failed', e));
+                }
                 changed = parsed.changed || parsed.location !== before.location;
                 applyScene(parsed, { events: false });
                 playEvents([...new Set([...(quick.events || []), ...(parsed.events || [])])], mesId);
@@ -1026,6 +1042,10 @@ async function fillHelperModels($root, force) {
 
 function onSettingChanged(key) {
     const s = S();
+    if (['effects','separateVoices','storyArt'].includes(key)) {
+        globalThis.ElephantCore?.voices?.updatePrompt?.();
+        globalThis.ElephantCore?.voices?.refresh?.();
+    }
     if (key === 'effects' || key === 'intensity') {
         effects.setEnabled(s.effects);
         if (s.effects) { effects.layers = []; applyScene(scene, { events: false }); }
