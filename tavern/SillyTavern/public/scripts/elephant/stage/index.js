@@ -27,6 +27,7 @@ const DEFAULTS = {
     shell: true,
     effects: true,
     separateVoices: true,
+    autoPace: true,
     sceneObjects: true,
     storyArt: true,
     intensity: 1,

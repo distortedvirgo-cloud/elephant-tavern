@@ -444,7 +444,7 @@ async function onReply(mesId, reportReady) {
         setHudBusy(true);
         try {
             const econP = base.econ ? null : fetchEcon(base);
-            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), directionPrompt(ss)].join('\n'),
+            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), ss.autoPace !== false ? P.render('pace_tracker') : '', directionPrompt(ss)].join('\n'),
                 (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
@@ -461,6 +461,7 @@ async function onReply(mesId, reportReady) {
     if (report && base.enc?.kind === 'combat') report.harm = 0; // the round already dealt it
     if (report && base.enc) report.encounter = null;
     let { state, notes, events } = E.applyReport(base, report, {
+        elapsed: ss.autoPace !== false ? E.elapsedMinutes(reply) : 0,
         trackerLine: tracker, colors: voices ? name => voices.colorFor(name, { assign: false }) : null,
         userName: c.name1, playerText: visibleText(outgoing), reply: visibleReply,
         advanceStatuses,
@@ -1375,6 +1376,7 @@ function noteLines(notes = [], state = null) {
             case 'spot': out.push({ text: `✨ Чувствительное место ${n.name}: ${n.text}`, tone: 'info' }); break;
             case 'limit': out.push({ text: `🚫 ${n.name}: граница — ${n.text}`, tone: 'warn' }); break;
             case 'tier': out.push({ text: `${n.name} — ${E.TIERS.find(t => t.id === n.to)?.ru}`, tone: 'gold' }); break;
+            case 'time_cut': out.push({ text: '⏩ ' + E.timeRu(n.time), sub: [Math.floor(n.minutes / 60) ? Math.floor(n.minutes / 60) + ' ч' : '', n.minutes % 60 ? n.minutes % 60 + ' мин' : ''].filter(Boolean).join(' '), tone: 'info' }); break;
             case 'discovery': out.push({ text: 'Обнаружено · ' + n.place, sub: n.text, tone: 'info' }); break;
             case 'npc_new': out.push({ text: `Новое знакомство: ${n.name}`, tone: 'info' }); break;
             case 'clock': out.push({ text: `${n.name} ${n.to}/${n.size}`, tone: 'warn' }); break;

@@ -17,6 +17,13 @@ export const GROUPS = {
 };
 
 export const PROMPTS = {
+    auto_pace: { group: 'narrator', title: 'Темп · пропуск рутины', desc: 'Доводит сцену до следующего важного момента.',
+        text: `Direct the pace yourself. Once the player commits to an uneventful activity, compress it into one short transition and play the next meaningful moment IN THIS REPLY. Do not ask whether to skip, stop at falling asleep or wait for "continue". Ordinary dinner → after the dishes, resume an existing thread. Going to bed → next natural waking or earlier relevant interruption. Travel → arrival. Waiting → first expected event. Anchor the change in time and place, then let an NPC pursue a goal or show a concrete change. A quiet morning is fine. Never manufacture an emergency.
+Keep the scene close if the player wants details, starts a conversation over food, investigates, asks to slow down or says OOC. A mere mention of sleep or one NPC sleeping while the player stays active is no cue to skip. Stop at the FIRST unresolved decision, danger, appointment or interruption. Never skip combat, active rounds, a disputed result or a timed restriction. Do not supply choices, speech or feelings for the player.` },
+    time_cut: { group: 'narrator', title: 'Темп · игровые часы', desc: 'Синхронизация перехода с игровым временем.',
+        text: `Only when you actually compressed routine time, end with one invisible HTML comment <!--elapsed:30--> replacing 30 with TOTAL minutes elapsed this reply (10–1440). From 23:30 to 07:00 next day is 450. Match any scene timestamp. Never print a visible system message.` },
+    pace_tracker: { group: 'tracker', title: 'Темп · учёт переходов', desc: 'Запасной расчёт времени по тексту.',
+        text: `For minutes count the full elapsed story time, including implied transitions through uneventful meals, travel, waiting or overnight sleep across midnight. Use the actual stopping point and final location. Mark scene_changed for a genuine transition. A plan to sleep is not elapsed sleep. Never invent events in the gap.` },
     world_crossing: { group: 'narrator', title: 'Жизнь мира · встреча по расписанию', desc: 'Знакомый персонаж занят своим делом неподалёку.',
         text: `Possible crossing with an acquaintance on their own routine here: {{routine}}. If consistent with travel, privacy, the player's current action and established events, show one ordinary observable sign of their activity. They are not yet a witness. Never assume they know the player is here, heard earlier dialogue or know any private facts. No forced conversation or interruption. Otherwise omit.` },
     world_followup: { group: 'tracker', title: 'Жизнь мира · цепочка планов', desc: 'Два последовательных самостоятельных действия персонажа.',

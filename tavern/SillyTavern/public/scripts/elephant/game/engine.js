@@ -1275,6 +1275,14 @@ function formatIso(d) {
     return d.toISOString().slice(0, 16);
 }
 
+export function elapsedMinutes(reply) {
+    const text = String(reply || '').replace(/<(think|thinking|reasoning|analysis|scratchpad)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/gi, '');
+    const markers = [...text.matchAll(/<!--\s*elapsed\s*:\s*(\d{1,4})\s*-->/gi)];
+    if (markers.length !== 1 || text.slice(markers[0].index + markers[0][0].length).trim()) return 0;
+    const minutes = Number(markers[0][1]);
+    return minutes >= 10 && minutes <= 1440 ? minutes : 0;
+}
+
 export function advanceTime(iso, minutes) {
     const d = parseTime(iso);
     d.setUTCMinutes(d.getUTCMinutes() + clamp(Math.round(Number(minutes) || 0), 0, 60 * 24 * 30));
@@ -1325,7 +1333,7 @@ export function parseTrackerLine(text) {
  * Applies the extractor's report of what happened in the narrator's reply.
  * Everything is clamped: the model reports, the engine decides how much it counts.
  */
-export function applyReport(state, report, { trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true, random = Math.random } = {}) {
+export function applyReport(state, report, { elapsed = 0, trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true, random = Math.random } = {}) {
     const s = ensureState(clone(state));
     const notes = [];
     const events = [];
@@ -1368,13 +1376,19 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     const xp = (n, why) => { if (n > 0) { s.xp += n; notes.push({ kind: 'xp', delta: n, why }); } };
     const learner = hasPerk(s, 'fast_learner') ? 1 : 0;
     // A new scene starts with a scene change or a big jump in time; the intimacy pace counts per scene.
-    if (report?.scene_changed || Number(report?.minutes) >= 180) {
+    const cut = Number.isInteger(elapsed) && elapsed >= 10 && elapsed <= 1440 && s.enc?.status !== 'active' ? elapsed : 0;
+    const minutes = cut || (report?.minutes ?? 5);
+    if (report?.scene_changed || Number(minutes) >= 180) {
         s.scene += 1;
         for (const n of Object.values(s.npcs)) { ensureNpc(n); n.sceneStage = n.stage; n.lust = Math.round(n.lust * 0.4); n.boost = null; }
     }
 
-    if (trackerLine?.time) s.time = trackerLine.time;
-    else s.time = advanceTime(s.time, report?.minutes ?? 5);
+    // A cut is the total duration, never an increment on top of a clock or report.
+    if (cut) {
+        s.time = advanceTime(s.time, cut);
+        notes.push({ kind: 'time_cut', minutes: cut, time: s.time });
+    } else if (trackerLine?.time) s.time = trackerLine.time;
+    else s.time = advanceTime(s.time, minutes);
     if (trackerLine?.location) s.location = trackerLine.location;
     else if (report?.location_ru) s.location = String(report.location_ru).slice(0, 40);
     if (trackerLine?.weather) s.weather = trackerLine.weather;
