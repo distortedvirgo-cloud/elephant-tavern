@@ -158,6 +158,12 @@ function render(state = getArtifactState()) {
     panel.append(seal, heading);
     if (item?.description) panel.append(element('p', 'ea-description', item.description));
     if (item?.utility) panel.append(element('p', 'ea-utility', item.utility));
+    if (item && state.proof?.quote && !revising) {
+        const proof = element('details', 'ea-proof');
+        proof.append(element('summary', '', state.proof.inventory ? 'В инвентаре игрока' : 'Откуда предмет у игрока'),
+            element('p', '', state.proof.quote));
+        panel.append(proof);
+    }
     const busy = state.status === 'generating';
     const status = element('p', 'ea-status');
     status.setAttribute('role', 'status');
@@ -189,10 +195,15 @@ function render(state = getArtifactState()) {
             ? button('retry', 'Повторить', 'ea-primary') : button('create', 'Проверить сцену', 'ea-primary');
         create.disabled = busy;
         actions.append(create);
+        if (state.helperAvailable && !busy) {
+            const hint = button('change', 'Указать предмет');
+            hint.setAttribute('aria-expanded', String(revising));
+            actions.append(hint);
+        }
     }
     panel.append(actions);
     let input;
-    if ((item || replacing) && revising) {
+    if (revising) {
         const form = element('form', 'ea-change');
         const label = element('label', '', replacing ? 'Какой доступный предмет выбрать?' : 'Какой предмет искать в сцене?');
         label.htmlFor = 'ea-revision';
@@ -210,7 +221,7 @@ function render(state = getArtifactState()) {
         surprise.disabled = busy;
         const choices = element('div', 'ea-actions');
         choices.append(submit);
-        if (!replacing) choices.append(surprise);
+        if (item && !replacing) choices.append(surprise);
         form.append(label, input, choices);
         panel.append(form);
     }
@@ -344,7 +355,12 @@ export function initArtifact() {
         artifactHost = undefined;
         queueAutomaticProposal();
     });
-    c.eventSource.on(events.CHARACTER_MESSAGE_RENDERED, queueAutomaticProposal);
+    for (const event of [events.CHARACTER_MESSAGE_RENDERED, events.GENERATION_ENDED, events.CHAT_CREATED,
+        events.GROUP_CHAT_CREATED, events.ONLINE_STATUS_CHANGED, events.CONNECTION_PROFILE_LOADED]) {
+        if (event) c.eventSource.on(event, queueAutomaticProposal);
+    }
+    window.addEventListener('elephant-inventory-changed', queueAutomaticProposal);
+    window.addEventListener('online', queueAutomaticProposal);
     window.addEventListener(ARTIFACT_UPDATED, () => render());
     reducedMotion.addEventListener('change', () => {
         if (reducedMotion.matches) finishReveal();

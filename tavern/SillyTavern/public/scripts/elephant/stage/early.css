@@ -441,7 +441,8 @@ body.et-shell .mes .mes_img {
 .et-img-pending {
     position: relative;
     margin-top: 10px;
-    height: 150px;
+    min-height: 60px;
+    padding: 10px 49px 10px 12px;
     border-radius: 14px;
     overflow: hidden;
     display: grid;
@@ -449,7 +450,7 @@ body.et-shell .mes .mes_img {
     font-size: 13px;
     color: var(--et-text);
     background: rgba(255, 255, 255, 0.04);
-    border: 1px dashed color-mix(in srgb, var(--et-accent) 40%, transparent);
+    border: 1px solid color-mix(in srgb, var(--et-accent) 40%, transparent);
 }
 
 .et-img-pending span { position: relative; z-index: 1; }
@@ -466,16 +467,19 @@ body.et-shell .mes .mes_img {
 
 .et-img-pending .et-x {
     position: absolute;
-    top: 6px;
+    top: 50%;
+    transform: translateY(-50%);
     right: 6px;
     z-index: 2;
-    width: 30px;
-    height: 30px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     border: 0;
     background: rgba(0, 0, 0, 0.4);
     color: #fff;
 }
+
+@media (prefers-reduced-motion: reduce) { .et-shimmer { animation: none; } }
 
 /* ------------------------------------------------------------- input bar */
 

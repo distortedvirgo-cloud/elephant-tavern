@@ -1,3 +1,5 @@
+import { visibleText } from '../stage/visible.js';
+import { feelings, routes, phases, hazards } from './routes.js';
 import { sensitivityRows } from './sensitivity.js';
 /*
  * Elephant Game — game mode for Elephant Tavern.
@@ -79,6 +81,8 @@ const currentState = () => stateAt((ctx().chat?.length ?? 0) - 1);
 function writeSnapshot(index, patch) {
     const msg = ctx().chat?.[index];
     if (!msg) return;
+    const bagChanged = patch.state && index === ctx().chat.length - 1
+        && JSON.stringify(msg.extra?.elephant_game?.state?.items || []) !== JSON.stringify(patch.state.items || []);
     msg.extra ??= {};
     msg.extra.elephant_game = { ...(msg.extra.elephant_game || {}), ...patch };
     if (patch.record || patch.encRound) {
@@ -91,6 +95,7 @@ function writeSnapshot(index, patch) {
         si.extra ??= {};
         si.extra.elephant_game = msg.extra.elephant_game;
     }
+    if (bagChanged) window.dispatchEvent(new Event('elephant-inventory-changed'));
 }
 
 /** Keep the visible message in sync when a roll resolves or chat history is restored. */
@@ -130,7 +135,7 @@ function fullBlock(state, opts = {}) {
     const gate = opts.privateExchange && !ctx().groupId && privateKnowledge(state, opts.playerText);
     return [E.narratorBlock(state, { userName: name, ...opts }), enc,
         opts.roleplaySpeech === false ? '' : E.roleplaySpeechBlock(state), gate ? PRIVATE_KNOWLEDGE_GATE : '',
-        'PLAYER ABILITIES: The player may describe ordinary plausible actions freely. Special abilities (magic, control, changing minds or memories, and supernatural effects) only take effect through the game ability action, never merely by claiming them in narration. Do not grant a player a new power or resolve a player cast yourself. Apply existing listed conditions exactly; no condition implies consent, loyalty or a change to the player’s choices. Do not re-cast, extend or independently remove a listed ability effect.',
+        P.render('ability_rules'),
     ].filter(Boolean).join('\n');
 }
 
@@ -215,6 +220,12 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
         const regen = type === 'swipe' || type === 'regenerate';
         const existing = userMsg.extra?.elephant_game;
 
+        if (isOutOfCharacter(userMsg.extra?.display_text) || isOutOfCharacter(text)) {
+            setNarratorBlock(fullBlock(stateAt(ui - 1), { ...turnContext, omitEncounter: true }));
+            return;
+        }
+        const staleTurn = () => ctx().chat !== chat || chat.at(-1) !== userMsg || String(userMsg.mes || '').trim() !== text || !isActive();
+
         // Swipes and regenerations never reroll: the dice already fell.
         if ((regen || type === 'continue') && existing?.checked) {
             setNarratorBlock(fullBlock(existing.state ?? stateAt(ui), {
@@ -228,7 +239,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
 
-        if (type === 'normal' && !isOutOfCharacter(text) && (/^способность\s*:/iu.test(text) || A.apparentCast(text))) {
+        if (type === 'normal' && (/^способность\s*:/iu.test(text) || A.apparentCast(text))) {
             clearNarratorBlock();
             abort(true);
             writeSnapshot(ui, { checked: true, adjudication: 'no_roll' });
@@ -238,15 +249,13 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
         }
         const before = stateAt(ui - 1);
         if (before.enc?.status === 'active') {
-            if (isOutOfCharacter(userMsg.extra?.display_text || text)) {
-                setNarratorBlock(fullBlock(before, { ...turnContext, omitEncounter: true }));
-                return;
-            }
-            const res = await encounterTurn(before, text, narration);
+            const res = E.status.blockOf(before) === 'act'
+                ? { state: before, round: null } : await encounterTurn(before, text, narration);
+            if (staleTurn()) { abort(true); return; }
             if (res.round) journal(res.state, res.round.notes);
             writeSnapshot(ui, { checked: true, state: res.state, encRound: res.round });
             await c.saveChat();
-            setNarratorBlock(fullBlock(res.state, turnContext));
+            setNarratorBlock(fullBlock(res.state, { ...turnContext, omitEncounter: !res.round }));
             renderHud(res.state);
             renderEnc(res.state, { resolved: res.round });
             if (res.round) showNotes(res.round.notes);
@@ -261,6 +270,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             setHudBusy(true);
             verdict = await referee(before, narration, text, artifactForReferee(ui));
             setHudBusy(false);
+            if (staleTurn()) { abort(true); return; }
         }
 
         if (!verdict?.check) {
@@ -271,6 +281,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
         }
 
         const choice = S().checkCard ? await showCheckCard(before, verdict) : { roll: true, push: false };
+        if (staleTurn()) { abort(true); return; }
         if (choice.cancel) {
             writeSnapshot(ui, { checked: false });
             clearNarratorBlock();
@@ -397,10 +408,18 @@ async function onReply(mesId, reportReady) {
     const swipe = msg.swipe_id;
     const sameReply = () => isActive() && ctx().chat === c.chat && c.chat[mesId] === msg && msg.mes === reply && msg.swipe_id === swipe;
     const outgoing = ui >= 0 ? c.chat[ui].mes : '';
-    const visibleReply = String(reply).replace(/<!--[^]*?-->|<[^>]+>/gu, '').trim();
+    const visibleReply = visibleText(reply);
     const advanceStatuses = /\p{L}/u.test(visibleReply)
-        && !isOutOfCharacter(c.chat[ui]?.extra?.display_text || outgoing) && !isOutOfCharacter(visibleReply);
-    const tracker = E.parseTrackerLine(reply);
+        && !isOutOfCharacter(c.chat[ui]?.extra?.display_text) && !isOutOfCharacter(outgoing) && !isOutOfCharacter(visibleReply);
+    // Keep an OOC exchange in the transcript without sending it to the world tracker.
+    if (!advanceStatuses) {
+        writeSnapshot(mesId, { state: base, notes: [], events: [] });
+        reportReady();
+        await c.saveChat();
+        if (sameReply() && c.chat.at(-1) === msg) { renderHud(base); renderEnc(base); }
+        return;
+    }
+    const tracker = E.parseTrackerLine(visibleReply);
     const ss = stageSettings();
     let report = null;
     if (hasHelper(ss)) {
@@ -408,7 +427,7 @@ async function onReply(mesId, reportReady) {
         try {
             const econP = base.econ ? null : fetchEcon(base);
             const out = await callHelper(ss, P.render('tracker_system'),
-                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: ui >= 0 ? c.chat[ui].mes : '', reply: msg.mes, user: c.name1, char: c.name2, memoryState: memoryState() }), 1600, { json: true, requireComplete: true });
+                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), base.eroge ? 2600 : 1900, { json: true, requireComplete: true });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
             report = E.parseJsonLine(out);
@@ -425,7 +444,7 @@ async function onReply(mesId, reportReady) {
     if (report && base.enc) report.encounter = null;
     let { state, notes, events } = E.applyReport(base, report, {
         trackerLine: tracker, colors: voices ? name => voices.colorFor(name, { assign: false }) : null,
-        userName: c.name1, playerText: outgoing, reply,
+        userName: c.name1, playerText: visibleText(outgoing), reply: visibleReply,
         advanceStatuses,
     });
     if (voices) for (const n of Object.values(state.npcs)) voices.adopt(n.name, n.color);
@@ -436,7 +455,11 @@ async function onReply(mesId, reportReady) {
         state.lastEnc = { variant: finished.variant, partner: finished.partner, status: finished.status, result: finished.result, turn: state.turn };
         state.enc = null;
     }
-    const opening = advanceStatuses ? X.detectEncounter(report?.encounter, visibleReply, base, state, c.name1) : null;
+    const candidate = X.detectEncounter(report?.encounter, visibleReply, base, state, c.name1);
+    const dismissed = state.dismissedEncounter;
+    const opening = candidate && dismissed?.kind === candidate.kind && E.sameName(dismissed.partner, candidate.partner)
+        ? null : candidate;
+    if (!candidate || opening) delete state.dismissedEncounter;
     if (opening) state = X.startEncounter(state, opening);
     journal(state, notes);
     writeSnapshot(mesId, { state, notes, events });
@@ -460,7 +483,7 @@ async function onReply(mesId, reportReady) {
         const variant = X.VARIANTS[state.enc.variant];
         banner(`${variant.icon} ${state.enc.kind === 'nsfw' ? 'Сцена близости' : 'Бой начался'}`, 'gold');
         void prepareEncounter(state, mesId);
-    } else if (state.enc && advanceStatuses) void nextEncCards(mesId, reply);
+    } else if (state.enc && advanceStatuses) void nextEncCards(mesId, visibleReply);
     else renderEnc(state);
     const cue = advanceStatuses && !finished ? E.questCue(report, visibleReply) : null;
     if (cue && E.canOfferQuest(state)) void maybeOfferQuest(mesId, visibleReply, outgoing, cue, sameReply);
@@ -489,11 +512,11 @@ function setting() {
 
 /** Resolves the round for this user message: a tapped card, or the player's own words classified. */
 async function encounterTurn(before, text, narration) {
-    if (pendingRound && pendingRound.text.trim() === text.trim()) {
+    if (pendingRound?.id === before.enc.id && pendingRound.round === before.enc.round && pendingRound.text.trim() === text.trim()) {
         const p = pendingRound;
         pendingRound = null;
         const res = X.resolveRound(before, p.option, { dice: p.dice, focus: p.focus });
-        showDeltas(res.round);
+        if (res.round) showDeltas(res.round);
         return res;
     }
     pendingRound = null;
@@ -507,8 +530,12 @@ async function encounterTurn(before, text, narration) {
         } catch (e) { log('classify failed', e); }
         setHudBusy(false);
     }
-    option ??= { ru: text.slice(0, 40), en: text, skill: before.enc.kind === 'nsfw' ? 'passion' : 'might', power: 2, kind: before.enc.kind === 'nsfw' ? 'act' : 'attack' };
+    option = X.freeOption(before.enc, text, option);
     const res = X.resolveRound(before, option, { free: true });
+    if (!res.round) {
+        toastEnc('Действие недоступно. Бросок не потрачен.', 'info');
+        return res;
+    }
     const o = E.OUTCOMES[res.round.outcome];
     toastEnc(`${E.SKILLS[res.round.option.skill]?.icon || '🎲'} ${res.round.option.ru}: ${o.ru} (${res.round.dice.join('·')})`, o.tone);
     showDeltas(res.round, 700);
@@ -531,15 +558,24 @@ function toastEnc(text, tone = 'info') {
 }
 
 /** After a reply during an encounter: the partner's next move and four fresh cards. */
+// A player can opt out of waiting. A late helper result must never replace a card mid-tap.
+const deals = new WeakMap();
+function beginDeal(message) {
+    const token = {};
+    deals.set(message, token);
+    return () => deals.get(message) === token;
+}
+
 async function nextEncCards(mesId, narration) {
     const ss = stageSettings();
     const c = ctx();
     const message = c.chat[mesId];
     const swipe = message?.swipe_id;
     const st0 = stateAt(mesId);
-    if (!st0.enc) return;
+    if (!st0.enc || !message) return;
+    const validDeal = beginDeal(message);
     const current = () => {
-        if (!isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
+        if (!validDeal() || !isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
             || message?.mes !== narration || message?.swipe_id !== swipe) return null;
         const now = stateAt(mesId);
         return now.enc?.id === st0.enc.id && now.enc.round === st0.enc.round ? now : null;
@@ -548,7 +584,7 @@ async function nextEncCards(mesId, narration) {
     renderEnc(st0, { loading: hasHelper(ss) });
     if (!hasHelper(ss)) return;
     try {
-        const out = await callHelper(ss, P.render('enc_next_system'), X.nextPrompt({ state: st0, narration, user: c.name1 }), 700, { json: true, requireComplete: true });
+        const out = await callHelper(ss, P.render('enc_next_system'), X.nextPrompt({ state: st0, narration, user: c.name1 }), 1400, { json: true, requireComplete: true });
         const j = E.parseJsonLine(out);
         const st = current();
         if (!st || !j) return;
@@ -576,8 +612,10 @@ async function prepareEncounter(state, idx, { variant = null, identifyPartner = 
     const message = c.chat[idx];
     const narration = message?.mes;
     const swipe = message?.swipe_id;
+    if (!message) return;
+    const validDeal = beginDeal(message);
     const current = ({ starting = false } = {}) => {
-        if (!isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
+        if (!validDeal() || !isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
             || message?.mes !== narration || message?.swipe_id !== swipe) return null;
         const now = stateAt(idx);
         if (now.enc?.id !== state.enc.id || now.enc.round !== 0 || (starting && now.enc.variant !== state.enc.variant)) return null;
@@ -630,15 +668,18 @@ async function startEncounterFlow(kind, partner, variant = null, { forced = fals
 }
 
 async function endEncounter() {
-    const ok = await ctx().Popup.show.confirm('Закончить сцену?', 'Мини-игра закроется, история пойдёт как обычно.');
-    if (!ok) return;
-    const idx = (ctx().chat?.length ?? 1) - 1;
+    const c = ctx();
+    const id = currentState().enc?.id;
+    const ok = await c.Popup.show.confirm('Закончить сцену?', 'Мини-игра закроется, история пойдёт как обычно.');
+    if (!ok || !id || ctx().chat !== c.chat || currentState().enc?.id !== id) return;
     const st = currentState();
+    st.dismissedEncounter = { kind: st.enc.kind, partner: st.enc.partner };
     st.enc = null;
-    writeSnapshot(idx, { state: st });
-    await ctx().saveChat();
+    writeSnapshot(c.chat.length - 1, { state: st });
     pendingRound = null;
+    encFocus = false;
     renderEnc(null);
+    await c.saveChat();
 }
 
 function ensureEncDom() {
@@ -660,6 +701,7 @@ function ensureEncDom() {
             const next = X.addTarget(st, name, side);
             writeSnapshot((ctx().chat?.length ?? 1) - 1, { state: next });
             renderEnc(next);
+            void ctx().saveChat();
         })
         .on('click', '[data-tgt]', function () {
             const st = currentState();
@@ -667,7 +709,34 @@ function ensureEncDom() {
             const next = X.setTarget(st, this.dataset.tgt);
             writeSnapshot((ctx().chat?.length ?? 1) - 1, { state: next });
             renderEnc(next);
+            void ctx().saveChat();
             haptic('tick');
+        })
+        .on('click', '[data-act="enc-role"]', () => {
+            const st = currentState();
+            if (st.enc?.variant !== 'chase' || st.enc.round !== 0) return;
+            st.enc.role = st.enc.role === 'chaser' ? 'fleeing' : 'chaser';
+            st.enc.options = [];
+            st.enc.intent = null;
+            const idx = ctx().chat.length - 1;
+            writeSnapshot(idx, { state: st });
+            void ctx().saveChat();
+            void nextEncCards(idx, ctx().chat[idx].mes);
+        })
+        .on('click', '[data-act="enc-basic"]', () => {
+            deals.delete(ctx().chat.at(-1));
+            renderEnc(currentState());
+        })
+        .on('click', '[data-act="enc-wait"]', function () {
+            if (E.status.blockOf(currentState()) !== 'act') return;
+            const input = $('#send_textarea');
+            if (input.val()?.trim()) return toastEnc('В поле есть черновик', 'info');
+            input.val('(Continue)').trigger('input');
+            $('#send_but').trigger('click');
+        })
+        .on('click', '[data-act="enc-retry"]', () => {
+            const idx = ctx().chat.length - 1;
+            void nextEncCards(idx, ctx().chat[idx].mes);
         })
         .on('click', '[data-opt]', function () { playCard(Number(this.dataset.opt)); })
         .on('click', '[data-act="enc-variant"]', switchVariant);
@@ -679,10 +748,12 @@ async function switchVariant() {
     const vs = st.enc.kind === 'nsfw' ? X.NSFW_VARIANTS : X.COMBAT_VARIANTS;
     const next = vs[(vs.indexOf(st.enc.variant) + 1) % vs.length];
     const idx = (ctx().chat?.length ?? 1) - 1;
-    const fresh = X.startEncounter({ ...st, enc: null }, { kind: st.enc.kind, variant: next, partner: st.enc.partner, power: st.enc.power, role: st.enc.role, intent: st.enc.intent, options: st.enc.options });
-    writeSnapshot(idx, { state: fresh });
-    await ctx().saveChat();
-    renderEnc(fresh);
+    const fresh = X.startEncounter(st, { ...st.enc, variant: next, options: [], intent: null, title_ru: '', pose_ru: st.enc.pose });
+    fresh.enc.participants = st.enc.participants;
+    const selected = X.setTarget(fresh, st.enc.target);
+    writeSnapshot(idx, { state: selected });
+    void ctx().saveChat();
+    void nextEncCards(idx, ctx().chat[idx].mes);
     haptic('tick');
 }
 
@@ -704,7 +775,7 @@ function encBar(key, value, enc) {
     const b = X.BARS[key];
     const min = b.min ?? 0;
     const max = b.max ?? 100;
-    const pct = Math.round((value - min) / (max - min) * 100);
+    const pct = min < 0 ? Math.abs(value) / max * 50 : Math.round(value / max * 100);
     const hot = (key === 'her' || key === 'you') && value >= 75;
     return `<div class="eg-ebar eg-eb-${key} ${hot ? 'eg-hot' : ''}"><span>${b.icon}</span><div class="eg-ebar-track">${key === 'control' ? '<b class="eg-mid"></b>' : ''}<i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div><em>${b.ru}</em></div>`;
 }
@@ -714,7 +785,7 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
     const $p = $('#eg-enc');
     const enc = st?.enc;
     document.body.classList.toggle('eg-in-enc', Boolean(enc));
-    if (!enc || !isActive()) { $p.removeAttr('data-dealt').removeClass('eg-show').empty(); return; }
+    if (!enc || !isActive()) { encFocus = false; $p.removeAttr('data-dealt').removeClass('eg-show').empty(); return; }
     const v = X.VARIANTS[enc.variant];
     const B = { ...enc.bars };
     if (v.bars.includes('harm')) B.harm = 3 - (st.harm ?? 0);
@@ -732,19 +803,23 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
     const dealKey = enc.id + '/' + enc.round;
     const dealCards = !waiting && !min && gameMotion() && $p[0].dataset.dealt !== dealKey;
     $p.attr('data-kind', enc.kind).toggleClass('eg-motion', gameMotion());
+    const options = X.playableOptions(st);
+    const basic = options.length > 0 && !enc.options?.includes(options[0]);
+    const intent = options.length ? enc.intent ?? X.defaultIntent(enc) : null;
     const cards = waiting
-        ? `<div class="eg-enc-wait"><i class="fa-solid fa-dice fa-spin"></i> ${resolved ? 'Раунд разыгран — ждём ответ…' : enc.round ? 'Готовлю следующий ход…' : 'Готовлю сцену…'}</div>`
-        : (enc.options ?? []).map((o, i) => {
+        ? `<div class="eg-enc-wait"><i class="fa-solid fa-dice fa-spin"></i> ${resolved ? 'Раунд разыгран — ждём ответ…' : enc.round ? 'Готовлю следующий ход…' : 'Готовлю сцену…'}${loading ? '<button class="eg-focus" data-act="enc-basic">Играть без ожидания</button>' : ''}</div>`
+        : !options.length ? '<button class="eg-focus" data-act="enc-wait">Пропустить ход · герой не может действовать</button>'
+        : options.map((o, i) => {
             const set = X.optionSetup(st, o, { focus: encFocus });
             const pct = Math.round(set.odds.atLeastSuccess * 100);
             const fx = X.previewOption(st, o);
             return `<button class="eg-ecard${dealCards ? ' eg-deal' : ''} eg-ek-${o.kind}${o.say ? ' eg-say' : ''}${set.edge ? ' eg-edge' : ''}" data-opt="${i}">
                 <span class="eg-action-icon" aria-hidden="true">${E.SKILLS[o.skill]?.icon || '◆'}</span>
-                <b class="eg-elabel">${o.say ? '💬 ' : ''}${escapeHtml(o.ru)}</b>
+                <b class="eg-elabel">${o.say ? '💬 ' : ''}${escapeHtml(o.ru)}${o.limit ? ' ⚠️' : ''}${set.locked ? ' 🔒' : ''}</b>
                 ${o.detail_ru ? `<span class="eg-edetail">${escapeHtml(o.detail_ru)}</span>` : o.risk_ru ? `<span class="eg-erisk">${escapeHtml(o.risk_ru)}</span>` : ''}
                 ${fx.length ? `<span class="eg-efx">${fx.map(x => `<i>${escapeHtml(x)}</i>`).join('')}</span>` : ''}
                 <b class="eg-pct" style="--chance:${pct}%" aria-label="Шанс успеха ${pct}%" data-p="${pct >= 70 ? 'hi' : pct >= 45 ? 'mid' : 'lo'}"><span>${pct}%</span></b>
-                <small>${E.SKILLS[o.skill]?.ru || ''} · порог ${set.dc}${set.locked ? ' · 🔒 рано' : ''}${set.blocked ? ` · ⛓ ${escapeHtml(set.blocked)}` : ''}${set.open ? ' · 🎯 беззащитен' : ''}${o.inflict ? ` · ${E.status.STATUSES[o.inflict].icon}` : ''}${o.limit ? ' · ⚠️' : ''} <span class="eg-pow">${'•'.repeat(o.power)}</span></small>
+                <small>${E.SKILLS[o.skill]?.ru || ''} · порог ${set.dc}${set.locked ? ' · 🔒 рано' : ''}${set.blocked ? ` · ⛓ ${escapeHtml(set.blocked)}` : ''}${set.open ? ' · 🎯 беззащитен' : ''}${o.inflict ? ` · ${E.status.STATUSES[o.inflict].icon}` : ''} <span class="eg-pow">${'•'.repeat(o.power)}</span></small>
             </button>`;
         }).join('');
     if (min) {
@@ -760,23 +835,31 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
             ${!enc.round && !loading ? `<button class="eg-link eg-small" data-act="enc-variant" title="${escapeHtml(v.hint)}">${v.ru} ↻</button>` : ''}
             <button class="eg-enc-x" data-act="enc-end" aria-label="Закончить">✕</button>
         </div>
+        ${enc.variant === 'chase' && !waiting ? `<div class="eg-chase-role">${!enc.round ? '<button class="eg-link" data-act="enc-role">Сменить роль ↻</button>' : ''}${enc.role === 'chaser' ? 'Догнать · цель 0' : 'Оторваться · цель 100'}</div>` : ''}
         <div class="eg-ebars">${bars}</div>
         ${enc.pose ? `<div class="eg-pose">${enc.kind === 'nsfw' ? '🌀' : '📍'} ${escapeHtml(enc.pose)}</div>` : ''}
         ${enc.forced ? `<div class="eg-forced">⚠️ ${escapeHtml(enc.partner)} не спрашивает${enc.escape ? ' · ты почти вырвался' : ' · вырваться: 2 удачных рывка'}</div>` : ''}
-        ${enc.intent && !loading ? `<div class="eg-intent">${enc.kind === 'nsfw' ? '💭' : '⚠️'} <b>${escapeHtml(enc.intent.who || enc.partner)}:</b> ${escapeHtml(enc.intent.ru)}</div>` : ''}
+        ${intent && !waiting ? `<div class="eg-intent">${enc.kind === 'nsfw' ? '💭' : '⚠️'} <b>${escapeHtml(intent.who || enc.partner)}:</b> ${escapeHtml(intent.ru)}</div>` : ''}
         ${statusPanel(st)}
         ${enc.edge && !waiting ? `<div class="eg-edge-line">⚡ Преимущество: следующий ${enc.kind === 'nsfw' ? 'шаг' : 'удар'} легче и в полтора раза сильнее</div>` : ''}
         ${waiting ? '' : targets}
         <div class="eg-ecards">${cards}</div>
-        ${waiting ? '' : `<div class="eg-enc-tools"><button class="eg-focus" data-act="enc-details" aria-pressed="${$p.hasClass('eg-expanded-cards')}">Подробности</button><button class="eg-focus${encFocus ? ' eg-on' : ''}" data-act="enc-focus" ${energy ? '' : 'disabled'}>⚡ Собраться <small>+2 к броску · −1 сила (${energy})</small></button></div><div class="eg-enc-foot">или напиши своё действие — кубик бросится сам</div>`}`).addClass('eg-show');
+        ${!waiting && basic ? `<div class="eg-enc-foot">Базовые действия ${hasHelper(stageSettings()) ? '<button class="eg-link" data-act="enc-retry">Обновить варианты ↻</button>' : ''}</div>` : ''}
+        ${waiting || !options.length ? '' : `<div class="eg-enc-tools"><button class="eg-focus" data-act="enc-details" aria-pressed="${$p.hasClass('eg-expanded-cards')}">Подробности</button><button class="eg-focus${encFocus ? ' eg-on' : ''}" data-act="enc-focus" ${energy ? '' : 'disabled'}>⚡ Собраться <small>+2 к броску · −1 сила (${energy})</small></button></div>${basic ? '' : '<div class="eg-enc-foot">или напиши своё действие — кубик бросится сам</div>'}`}`).addClass('eg-show');
 }
 
 /** A tapped card: roll right in the panel, then send the move as the player's message. */
 let encFocus = false; // "Собраться" is armed for the next card
 async function playCard(i) {
     const st = currentState();
-    const o = st.enc?.options?.[i];
+    const o = X.playableOptions(st)[i];
     if (!o || $('#eg-enc').hasClass('eg-rolling')) return;
+    if (isGenerating()) { toastEnc('Дождись ответа', 'info'); return; }
+    deals.delete(ctx().chat.at(-1));
+    if ($('#send_textarea').val()?.trim()) {
+        toastEnc('В поле есть черновик. Отправь его или очисти поле.', 'info');
+        return;
+    }
     const set = X.optionSetup(st, o, { focus: encFocus });
     const dice = E.rollDice(Math.random, set.adv ? 3 : 2);
     const outcome = E.classifyDice(dice, set.mod, set.dc, 'risky', { lucky: set.lucky });
@@ -807,9 +890,10 @@ async function playCard(i) {
         button.classList.remove('eg-chosen');
         $p.removeClass('eg-rolling');
     }
-    if (!button.isConnected || ctx().getCurrentChatId?.() !== chatId || currentState().enc?.id !== st.enc.id) return;
+    if (!button.isConnected || isGenerating() || ctx().getCurrentChatId?.() !== chatId || currentState().enc?.id !== st.enc.id) return;
+    if ($('#send_textarea').val()?.trim() || currentState().enc.round !== st.enc.round) return;
     const sendText = X.aimText(st.enc, o.en);
-    pendingRound = { text: sendText, option: o, dice, focus: set.focus };
+    pendingRound = { id: st.enc.id, round: st.enc.round, text: sendText, option: o, dice, focus: set.focus };
     encFocus = false;
     const $ta = $('#send_textarea');
     $ta.val(sendText).trigger('input');
@@ -872,47 +956,65 @@ async function maybeOfferQuest(mesId, narration, action, cue, sameReply) {
 
 // ------------------------------------------------------------------ daily routines
 
-let schedBusy = false;
+// Async helper replies belong to one chat branch, including its selected swipe.
+function branchGuard(index) {
+    const c = ctx();
+    const id = c.getCurrentChatId();
+    const message = c.chat[index];
+    const swipe = message?.swipe_id;
+    const text = message?.mes;
+    return () => isActive() && ctx().chat === c.chat && ctx().getCurrentChatId() === id
+        && message && c.chat[index] === message && message.swipe_id === swipe && message.mes === text;
+}
+
+const schedules = new WeakSet();
 async function maybeSchedule(mesId) {
-    if (schedBusy) return;
+    const chat = ctx().chat;
+    if (schedules.has(chat)) return;
+    const current = branchGuard(mesId);
     const st = stateAt(mesId);
     const npc = Object.values(st.npcs).find(n => !n.schedule && !n.schedTried && (n.present || n.stage >= 1));
     const ss = stageSettings();
     if (!npc || !hasHelper(ss)) return;
-    schedBusy = true;
+    schedules.add(chat);
     try {
         const ch = currentCharacter();
         const isMain = ch && npc.name.toLowerCase().includes(String(ch.name).toLowerCase().split(/\s+/)[0]);
         const out = await callHelper(ss, 'You write character routines. Output only JSON.', E.schedulePrompt({ npc, card: isMain ? `${ch.description || ''}` : '', era: st.era, setting: setting() }), 500, { json: true });
         const j = E.parseJsonLine(out);
-        const last = (ctx().chat?.length ?? 1) - 1;
+        if (!current() || !j) return;
+        const last = chat.length - 1;
         const now = stateAt(last);
         const target = E.resolveNpc(now, npc.name);
-        if (!target) return;
+        if (!target || target.schedule) return;
         target.schedTried = true;
         const sched = E.cleanSchedule(j?.schedule);
         if (sched.length) target.schedule = sched;
         writeSnapshot(last, { state: now });
         await ctx().saveChat();
-    } catch (e) { log('schedule failed', e); } finally { schedBusy = false; }
+    } catch (e) { log('schedule failed', e); } finally { schedules.delete(chat); }
 }
 
 // ------------------------------------------------------------------ shop
 
+let shopRequest = 0;
 async function loadShop(force = false) {
+    const request = ++shopRequest;
+    const idx = ctx().chat.length - 1;
+    const current = branchGuard(idx);
     const st = currentState();
-    if (!force && st.shop && st.shop.location === st.location && st.turn - st.shop.turn < 30) return st.shop;
+    if (!force && E.localShop(st)) return st.shop;
     const ss = stageSettings();
     if (!hasHelper(ss)) return null;
     const out = await callHelper(ss, 'You stock a shop in a story world. Output only JSON.', P.render('shop', {
         user: ctx().name1, setting: setting(), time: E.timeEn(st.time), location: st.location || '?', currency: st.currency, money: st.money,
         scale: E.scaleLine(st), format: P.render('shop_format'),
-    }), 800, { json: true });
+    }), 1200, { json: true, requireComplete: true });
     const j = E.parseJsonLine(out);
-    if (!j) return null;
-    const shop = { location: st.location, turn: st.turn, available: Boolean(j.available), place: String(j.place_ru || '').slice(0, 50), note: String(j.note_ru || '').slice(0, 120), items: (Array.isArray(j.items) ? j.items : []).slice(0, 8).map(x => ({ name_ru: String(x.name_ru || '').slice(0, 40), desc_ru: String(x.desc_ru || '').slice(0, 80), price: Math.max(0, Math.round(Number(x.price) || 0)), skill: E.SKILLS[x.skill] ? x.skill : '', bonus: Math.max(0, Math.min(2, Math.round(Number(x.bonus) || 0))), consumable: Boolean(x.consumable), effect: E.ITEM_EFFECTS[x.effect] ? x.effect : '', qty: Math.max(1, Math.round(Number(x.qty) || 1)) })).filter(x => x.name_ru && x.price > 0) };
-    const idx = (ctx().chat?.length ?? 1) - 1;
+    if (!j || !current() || request !== shopRequest || ctx().chat.length !== idx + 1) return null;
+    const shop = { location: st.location, turn: st.turn, available: j.available === true, place: String(j.place_ru || '').slice(0, 50), note: String(j.note_ru || '').slice(0, 120), items: (Array.isArray(j.items) ? j.items : []).slice(0, 8).filter(x => x && typeof x === 'object').map(x => ({ name_ru: String(x.name_ru || '').trim().slice(0, 40), desc_ru: String(x.desc_ru || '').slice(0, 80), price: Math.max(0, Math.round(Number(x.price) || 0)), skill: E.SKILLS[x.skill] ? x.skill : '', bonus: Math.max(0, Math.min(2, Math.round(Number(x.bonus) || 0))), consumable: Boolean(x.consumable), effect: E.ITEM_EFFECTS[x.effect] ? x.effect : '', qty: Math.max(1, Math.min(99, Math.round(Number(x.qty) || 1))) })).filter(x => x.name_ru && x.price > 0) };
     const now = currentState();
+    if (now.location !== st.location || now.turn !== st.turn) return null;
     now.shop = shop;
     writeSnapshot(idx, { state: now });
     await ctx().saveChat();
@@ -921,17 +1023,17 @@ async function loadShop(force = false) {
 
 async function buy(i) {
     const st = currentState();
-    const it = st.shop?.items?.[i];
+    const it = E.localShop(st)?.items?.[i];
     if (!it) return;
     if (st.money < it.price) { toastEnc('Не хватает денег', 'bad'); return; }
-    const notes = [];
-    E.moneyOp(st, { amount: -it.price, kind: 'purchase', who: st.shop.place, why_ru: it.name_ru }, notes);
-    E.addItem(st, it, notes);
+    const current = branchGuard(ctx().chat.length - 1);
+    const notes = E.purchase(st, i, ctx().name1);
+    if (!notes) return;
     journal(st, notes);
-    st.pending = [...(st.pending || []), `${ctx().name1} bought ${it.name_ru}${it.qty > 1 ? ` ×${it.qty}` : ''} for ${it.price} ${st.currency} (already counted)`];
     const idx = (ctx().chat?.length ?? 1) - 1;
     writeSnapshot(idx, { state: st });
     await ctx().saveChat();
+    if (!current()) return;
     renderHud(st);
     showNotes(notes.filter(note => note.kind === 'money'));
     haptic('tick');
@@ -975,11 +1077,12 @@ function ensureHud() {
                 <span class="eg-spacer"></span><span class="eg-weather"></span><span class="eg-money">${coinToken}<span class="eg-balance"></span></span>
             </div>
             <div class="eg-hud-row eg-hud-stats">
-                <span class="eg-harm"></span><span class="eg-stress"></span>
+                <span class="eg-harm"></span><button type="button" class="eg-stress" aria-label="Умения" title="Умения"></button>
                 <span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy"></span>
             </div>
         </div>`);
     $('#chat').before(hud);
+    hud.find('.eg-stress').on('click', event => { event.stopPropagation(); openAbilities(); });
     hud.on('click', () => openStateSheet('hero'));
 }
 
@@ -1047,7 +1150,8 @@ function renderHud(state = currentState()) {
     $h.find('.eg-balance').text(state.currency === '🪙' ? state.money : `${state.currency} ${state.money}`);
     $h.find('.eg-money').attr('aria-label', `Деньги: ${state.money} ${state.currency}`);
     $h.find('.eg-harm').html(`<b class="eg-lbl">♥</b>${pips(3 - state.harm, 3, 'eg-pip eg-pip-hp')}`).attr('title', E.HARM[state.harm].ru);
-    $h.find('.eg-stress').html(`<b class="eg-lbl">⚡</b>${pips(E.energyOf(state), E.STRESS_MAX, 'eg-pip eg-pip-st')}`);
+    $h.find('.eg-stress').html(`<b class="eg-lbl">⚡</b>${pips(E.energyOf(state), E.STRESS_MAX, 'eg-pip eg-pip-st')}<span aria-hidden="true">⌄</span>`)
+        .attr('aria-label', `Умения · сил ${E.energyOf(state)} из ${E.STRESS_MAX}`);
     const clocks = state.clocks.filter(c => c.filled < c.size).sort((a, b) => (b.kind === 'threat') - (a.kind === 'threat') || b.filled / b.size - a.filled / a.size).slice(0, 2);
     $h.find('.eg-clocks').html(clocks.map(c => `<span class="eg-hud-clock">${clockProgress(c)}<span>${escapeHtml(c.name)}</span></span>`).join(''));
     $h.toggleClass('eg-lowhp', state.harm >= 2);
@@ -1224,6 +1328,8 @@ function noteLines(notes = [], state = null) {
             case 'perk_pick': out.push({ text: '✨ Можно выбрать перк', tone: 'gold' }); break;
             case 'knows': out.push({ text: `👀 ${n.name} теперь знает про тебя и ${n.about}`, tone: 'warn' }); break;
             case 'jealous': out.push({ text: `💢 ${n.name} ревнует к ${n.about}`, sub: 'это скажется на следующих сценах', tone: 'bad' }); break;
+            case 'route': out.push({ text: `◆ ${n.name} · ${n.text}`, tone: 'info' }); break;
+            case 'risk': out.push({ text: `${n.hit ? 'На грани раскрытия' : 'Риск помех'} · ${n.chance}%`, sub: n.text, tone: 'warn' }); break;
             case 'moment': out.push({ text: `📔 ${n.name}: ${n.text}`, tone: 'info' }); break;
             case 'dislike': out.push({ text: `👎 ${n.name} не нравится: ${n.text}`, tone: 'warn' }); break;
             case 'enc_peak': out.push({ text: `💦 ${n.name}: пик${n.n > 1 ? ` ×${n.n}` : ''}!`, tone: 'gold' }); break;
@@ -1355,48 +1461,86 @@ async function executeAbility(input, { intercept = false } = {}) {
         if (ctx().getCurrentChatId() !== chatId || !isActive() || (!intercept && isGenerating())) return;
         const state = withAbilityWorld(currentState());
         const res = A.cast(state, input, { userName: c.name1 });
+        if (!intercept && !res.spent) { toast().info(res.text); return; }
         await A.appendReceipt(c, res);
+        if (ctx().chat !== c.chat || ctx().getCurrentChatId() !== chatId) return;
         renderHud(res.state);
         renderEnc(res.state);
     } finally { abilityBusy = false; }
 }
 
-function abilitiesHtml(s) {
+function openAbilities() {
+    if (!isActive()) return;
+    openStateSheet(currentState().abilities.length ? 'quickAbilities' : 'abilities');
+}
+
+function abilitiesHtml(s, quick = false) {
     const state = withAbilityWorld(s);
-    const list = A.catalog(state);
+    const list = A.choices(state);
     const points = A.picks(state);
     const opts = mode => Object.entries(mode || {}).map(([id, [name]]) => `<option value="${id}">${escapeHtml(name)}</option>`).join('');
-    const characters = A.targets(state).map(x => `<option value="${escapeHtml(x.name)}">${escapeHtml(x.name)}</option>`).join('');
+
     const cards = rows => rows.map(a => {
         const learned = state.abilities.find(x => x.id === a.id);
-        const equivalent = !learned && state.abilities.some(x => x.key === a.key);
+        const { rows, selected } = learned ? A.targetChoices(state, a) : { rows: [], selected: '' };
+        const characters = rows.map(x => `<option value="${escapeHtml(x.value)}" ${selected === x.value ? 'selected' : ''}>${escapeHtml(x.label)}</option>`).join('');
         const modes = a.key === 'shift' && !learned || a.options && a.key !== 'shift' && learned
             ? `<select data-ability-option aria-label="Вариант">${opts(a.options)}</select>` : '';
-        const target = learned && (a.magical || a.target) ? `<select data-ability-target aria-label="Цель"><option value="">Выбери цель</option>${a.key === 'aid' ? '<option value="self">Себя</option>' : ''}${characters}</select>` : '';
-        const learn = !learned && !equivalent && points ? `<button class="eg-btn eg-btn-soft" data-ability-learn="${a.id}">Изучить</button>` : '';
-        const cast = learned ? `<button class="eg-btn eg-btn-soft" data-ability-use="${a.id}">Применить</button>` : '';
+        const target = learned && (a.magical || a.target) ? `<select data-ability-target aria-label="Цель"><option value="">${rows.length ? 'Выбери цель' : 'Нет целей рядом'}</option>${characters}</select>` : '';
+        const learn = !learned && points ? `<button class="eg-btn eg-btn-soft" data-ability-learn="${a.id}">Изучить</button>` : '';
+        const preview = learned && A.preview(state, { id: a.id, target: selected, option: Object.keys(a.options || {})[0] });
+        const cast = learned ? `<button class="eg-btn eg-btn-soft" data-ability-use="${a.id}" ${preview.available ? '' : 'disabled'}>Применить</button>` : '';
         return `<div class="eg-perk ${learned ? 'eg-perk-own' : ''}" data-ability-card><b>${escapeHtml(a.name)}${learned?.mode ? ' · ' + escapeHtml(a.options?.[learned.mode]?.[0] || '') : ''}</b>
-            <small>${escapeHtml(a.description)}</small><small>${a.cost} из запаса сил${a.turns ? ' · ' + E.status.turnLabel(a.turns) : ''}${equivalent ? ' · аналог уже изучен' : ''}</small>
-            <div class="eg-ability-controls">${target}${modes}${learn}${cast}</div></div>`;
+            <small class="eg-ability-description">${escapeHtml(a.description)}</small><small>⚡ ${a.cost}${a.turns ? ' · ' + E.status.turnLabel(a.turns) : ''}</small>
+            <div class="eg-ability-controls">${target}${modes}${learn}${cast}</div>
+            ${learned ? `<small data-ability-preview aria-live="polite">${escapeHtml(preview.text)}</small>` : ''}</div>`;
     }).join('');
     const owned = list.filter(a => state.abilities.some(x => x.id === a.id));
     const unowned = list.filter(a => !state.abilities.some(x => x.id === a.id));
     const basic = unowned.filter(a => !a.generated && !a.magical);
     const spells = unowned.filter(a => !a.generated && a.magical);
     const unique = unowned.filter(a => a.generated);
-    return `<h4 class="eg-h">Способности <small class="eg-gold">очков: ${points}</small></h4>
-        <p class="eg-muted eg-small">Два выбора на старте, затем по одному каждые три уровня. Один приём или заклинание между ходами. После применения сюжет ждёт твоего действия.</p>
-        ${owned.length ? '<h4 class="eg-h">Изучено</h4><div class="eg-perks">' + cards(owned) + '</div>' : ''}
-        ${basic.length ? '<h4 class="eg-h">Приёмы</h4><div class="eg-perks">' + cards(basic) + '</div>' : ''}
-        ${spells.length ? '<h4 class="eg-h">Школа разума</h4><div class="eg-perks">' + cards(spells) + '</div>' : ''}
-        <h4 class="eg-h">Под этот мир</h4>
-        ${state.abilityWorld.offers?.length ? '<div class="eg-perks">' + cards(unique) + '</div>' :
-            '<p class="eg-muted eg-small">Служебная модель предлагает пять вариантов по карточке и миру.</p><button class="eg-btn eg-btn-soft" data-ability-world>Подобрать пять вариантов</button>'}`;
+    const header = `<div class="eg-ability-head"><strong>Умения</strong><span>⚡ ${E.energyOf(state)} / ${E.STRESS_MAX}</span>
+        ${quick ? '<button data-ability-close aria-label="Закрыть">×</button>' : `<span>Очки · ${points}</span>`}</div>`;
+    const learnedCards = `<div class="eg-ability-list">${cards(owned)}</div>`;
+    const prep = state.abilityPrep;
+    const active = prep && prep.until > state.storySteps
+        ? `<div class="eg-prepared">+2 · ${({ attack: 'атака', defend: 'защита', sneak: 'скрытность' })[prep.kind] || 'проверка'}${prep.target ? ' → ' + escapeHtml(prep.target) : ''} · ${E.status.turnLabel(prep.until - state.storySteps)}</div>` : '';
+    if (quick) return header + active + learnedCards +
+        `<button class="eg-ability-all" data-ability-all>Все умения${points ? ' · можно изучить ' + points : ''}</button>`;
+    const section = (title, items) => items.length
+        ? `<h4 class="eg-h">${title}</h4><div class="eg-ability-list">${cards(items)}</div>` : '';
+    return header + active + (owned.length ? learnedCards : '<p class="eg-muted">Изучи первый приём. Открывай его из чата нажатием на ⚡.</p>') +
+        '<p class="eg-muted eg-small">Одно умение между ходами. Новое очко каждые три уровня.</p>' +
+        section('Под этот мир', unique) + section('Приёмы', basic) + section('Школа разума', spells) +
+        (state.abilityWorld.offers?.length || !hasHelper(stageSettings()) ? '' :
+            '<button class="eg-btn eg-btn-soft" data-ability-world>Подобрать варианты для мира</button>');
 }
 
 // Text and touch go through the same engine, not the narrator.
 
-const TABS = [['hero', '🧍', 'Герой'], ['abilities', '✦', 'Умения'], ['people', '🫂', 'Связи'], ['items', '🎒', 'Вещи'], ['goals', '🎯', 'Цели'], ['log', '📖', 'Журнал'], ['map', '⌖', 'Карта']];
+const GLYPHS = {
+    hero: 'M12 2 21 6v6q-1 6-9 10-8-4-9-10V6Z M12 7l3 5-3 4-3-4Z',
+    abilities: 'M10 3Q9 11 2 12q7 1 8 9 1-8 8-9-7-1-8-9ZM19 2v6m-3-3h6',
+    people: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20q0-5 8-5t8 5M17 5a4 4 0 0 1 0 7m2 3q3 1 3 5',
+    items: 'M5 8q0-3 7-3t7 3l2 12H3ZM9 5V2h6v3M7 17v-5h10v5M7 14h10',
+    goals: 'M20 11a8 8 0 1 1-7-7M15 12a3 3 0 1 1-3-3m0 3 9-9m-4 0v4h4',
+    log: 'M6 3h12q2 0 2 2v14q0 2-2 2H6q-2 0-2-2V5q0-2 2-2ZM8 8h8m-8 4h8m-8 4h4',
+    map: 'M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3ZM9 3v15m6-12v15',
+    might: 'M6 18 19 5M3 14l7 7M14 3l7 7M2 18l4 4M18 2l4 4',
+    finesse: 'M13 14a6 6 0 1 0-3-3l-8 8v3h4v-3h3v-3h2ZM17 7h.1',
+    insight: 'M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+    charm: 'M12 20 3 11C-1 4 8 1 12 7c4-6 13-3 9 4Z',
+    resolve: 'M12 22Q1 20 6 9l2 3Q13 7 11 2q8 6 8 13 0 6-7 7ZM12 22q-5-3 1-9 4 6-1 9Z',
+    lore: 'M3 4q6-1 9 2 3-3 9-2v15q-6-1-9 2-3-3-9-2ZM12 6v15',
+    passion: 'M12 2 5 14h6l-1 8 9-13h-7Z',
+    combat: 'M3 3h4l12 15-1 1L3 7ZM14 20l6-6m-2 4 4 4M14 7l3-4h4v4l-4 4M8 14l-6 8m2-8 6 6',
+    back: 'M20 12H4m7-7-7 7 7 7',
+    next: 'M9 5l7 7-7 7',
+};
+const glyph = id => `<svg class="eg-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${GLYPHS[id]}"/></svg>`;
+
+const TABS = [['hero', 'Герой'], ['abilities', 'Умения'], ['people', 'Связи'], ['items', 'Вещи'], ['goals', 'Цели'], ['log', 'Журнал'], ['map', 'Карта']];
 
 function canOpenMap(state = currentState()) {
     return isActive() && !(state.enc?.kind === 'combat' && state.enc.status === 'active')
@@ -1407,22 +1551,38 @@ function openStateSheet(tab = 'hero') {
     ensureSheets();
     const s = currentState();
     const dots = { abilities: A.picks(s) > 0, hero: s.unspent > 0 || E.perkPicks(s) > 0, goals: (s.offers || []).some(o => o.status === 'offered') };
+    const quick = tab === 'quickAbilities';
+    $('#eg-state').toggleClass('eg-quick-abilities', quick);
     const tabs = TABS.filter(([id]) => id !== 'map' || canOpenMap(s));
     if (tab === 'map' && !tabs.some(([id]) => id === 'map')) tab = 'hero';
-    $('#eg-state .eg-tabs').css('--eg-tab-count', tabs.length).html(tabs.map(([id, icon, label]) => `<button class="eg-tab ${id === tab ? 'eg-on' : ''}" data-tab="${id}"><i>${icon}</i><span>${label}</span>${dots[id] ? '<u></u>' : ''}</button>`).join(''))
+    $('#eg-state .eg-tabs').css('--eg-tab-count', tabs.length).html(tabs.map(([id, label]) => `<button class="eg-tab ${id === tab ? 'eg-on' : ''}" data-tab="${id}" aria-pressed="${id === tab}"><i>${glyph(id)}</i><span>${label}</span>${dots[id] ? '<u></u>' : ''}</button>`).join(''))
         .off('click').on('click', '.eg-tab', function () { openStateSheet(this.dataset.tab); });
     const $b = $('#eg-state .eg-sheet-body');
     if (tab === 'map') {
         const panel = document.createElement('section');
+        const current = branchGuard(ctx().chat.length - 1);
+        const travel = (place, explore) => {
+            const now = currentState();
+            if (!current() || !canOpenMap(now) || now.location !== s.location || now.turn !== s.turn || isGenerating()) {
+                toastEnc('Сцена изменилась. Открой карту заново.', 'info');
+                return;
+            }
+            if (E.status.cannotLeave(now)) return toastEnc('Герой сейчас не может уйти.', 'info');
+            const input = $('#send_textarea');
+            if (input.val()?.trim()) return toastEnc('В поле есть черновик. Сначала отправь его или очисти поле.', 'info');
+            closeEgSheets();
+            input.val(explore ? `Проверяю, могу ли я вернуться в «${place}».` : `Направляюсь в «${place}» знакомым путём.`).trigger('input').trigger('focus');
+        };
         $b.empty().append(panel);
         import('./place-map.js').then(({ renderMap }) => {
-            if (panel.isConnected) renderMap(panel, meta()?.initial, ctx().chat || [], s, escapeHtml);
+            if (panel.isConnected) renderMap(panel, meta()?.initial, ctx().chat || [], s, escapeHtml, travel);
         }).catch(error => {
             log('map failed', error);
             panel.textContent = 'Не удалось открыть карту.';
         });
     }
     if (tab === 'hero') $b.html(heroHtml(s));
+    if (quick) $b.html(abilitiesHtml(s, true));
     if (tab === 'abilities') {
         $b.html(abilitiesHtml(s));
         void loadAbilityWorld().catch(error => log('ability world setup failed', error));
@@ -1434,19 +1594,21 @@ function openStateSheet(tab = 'hero') {
     $b.scrollTop(0);
     // one place for every "change the state from a menu" action
     const act = async (fn, back) => {
+        const current = branchGuard(ctx().chat.length - 1);
         const st = currentState();
         const notes = fn(st);
         if (!notes) { toastEnc('Сейчас не получится', 'warn'); return; }
         journal(st, notes);
         writeSnapshot((ctx().chat?.length ?? 1) - 1, { state: st });
         await ctx().saveChat();
+        if (!current()) return;
         renderHud(st);
         showNotes(notes);
         haptic('tick');
         openStateSheet(back);
     };
     const me = ctx().name1;
-    $b.off('click').on('click', '[data-ability-world]', async function () {
+    $b.off('click').off('change.egAbility').on('click', '[data-ability-world]', async function () {
         $(this).prop('disabled', true).text('Подбираю…');
         await loadAbilityWorld(true);
         if (!hasHelper(stageSettings())) toast().info('Для подбора нужен настроенный служебный ИИ.');
@@ -1465,7 +1627,20 @@ function openStateSheet(tab = 'hero') {
         await c.saveChat();
         renderHud(next);
         openStateSheet('abilities');
-    }).on('click', '[data-ability-use]', async function () {
+    }).on('change.egAbility', '[data-ability-target], [data-ability-option]', function () {
+        const card = this.closest('[data-ability-card]');
+        const button = card.querySelector('[data-ability-use]');
+        if (!button) return;
+        const preview = A.preview(withAbilityWorld(currentState()), {
+            id: button.dataset.abilityUse,
+            target: card.querySelector('[data-ability-target]')?.value,
+            option: card.querySelector('[data-ability-option]')?.value,
+        });
+        button.disabled = !preview.available;
+        card.querySelector('[data-ability-preview]').textContent = preview.text;
+    }).on('click', '[data-ability-close]', closeEgSheets)
+        .on('click', '[data-ability-all]', () => openStateSheet('abilities'))
+        .on('click', '[data-ability-use]', async function () {
         const el = this.closest('[data-ability-card]');
         const target = el?.querySelector('[data-ability-target]');
         if (target && !target.value) { toast().info('Выбери цель.'); return; }
@@ -1477,16 +1652,17 @@ function openStateSheet(tab = 'hero') {
         .on('click', '[data-use]', function () { const name = currentState().items[Number(this.dataset.use)]; act(st => E.consumeItem(st, name, me), 'items'); })
         .on('click', '[data-gift]', function () { const el = $b.find(`[data-gift-for="${this.dataset.gift}"]`)[0]; if (el) el.hidden = !el.hidden; })
         .on('click', '[data-gift-to]', function () { const name = currentState().items[Number(this.dataset.i)]; const to = this.dataset.giftTo; act(st => E.giftItem(st, name, to, me), 'items'); })
-        .on('click', '[data-sell]', function () { const cur = currentState(); const name = cur.items[Number(this.dataset.sell)]; act(st => E.sellItem(st, name, cur.shop?.place || '', me), 'items'); })
+        .on('click', '[data-sell]', function () { const cur = currentState(); if (!E.localShop(cur)?.available) return; const name = cur.items[Number(this.dataset.sell)]; act(st => E.sellItem(st, name, cur.shop?.place || '', me), 'items'); })
         .on('click', '[data-offer-yes]', function () { const id = this.dataset.offerYes; act(st => E.acceptOffer(st, id, me), 'goals'); })
         .on('click', '[data-offer-no]', function () { const id = this.dataset.offerNo; act(st => (E.declineOffer(st, id) ? [] : null), 'goals'); })
         .on('click', '[data-act="prompts"]', () => openPromptsSheet())
         .on('click', '[data-buy]', function () { buy(Number(this.dataset.buy)); })
         .on('click', '[data-act="shop"], [data-act="shop-refresh"]', async function () {
+            const current = branchGuard(ctx().chat.length - 1);
             const force = this.dataset.act === 'shop-refresh';
             $(this).prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Смотрю, что тут есть…');
             try { await loadShop(force); } catch (e) { log('shop failed', e); toastEnc('Не получилось загрузить магазин', 'bad'); }
-            openStateSheet('items');
+            if (current() && this.isConnected) openStateSheet('items');
         })
         .on('click', '[data-enc]', function () { closeEgSheets(); startEncounterFlow(this.dataset.enc); })
         .on('click', '[data-perk]', async function () {
@@ -1531,8 +1707,8 @@ function findNpc(state, name) {
 }
 
 function bar(label, icon, value, { min = 0, max = 100, cls = '' } = {}) {
-    const pct = Math.round((value - min) / (max - min) * 100);
-    return `<div class="eg-cbar ${cls}"><div class="eg-cbar-top"><span>${icon} ${label}</span><b>${value}</b></div><div class="eg-cbar-track"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div></div>`;
+    const pct = min < 0 ? Math.abs(value) / max * 50 : Math.round(value / max * 100);
+    return `<div class="eg-cbar ${cls}"><div class="eg-cbar-top"><span>${icon} ${label}</span><b>${value}</b></div><div class="eg-cbar-track${min < 0 ? ' eg-signed' : ''}"><i style="${min < 0 ? (value < 0 ? 'right:50%;background:#ff868e;' : 'left:50%;') : ''}width:${Math.max(0, Math.min(100, pct))}%"></i></div></div>`;
 }
 
 function agoRu(fromIso, toIso) {
@@ -1564,6 +1740,22 @@ function ladderHtml(n, state) {
 }
 
 let cardScope = 'you'; // you | all | others
+
+function routePanel(state, n) {
+    const r = n.route;
+    const def = r && routes[r.id];
+    const risk = n.present && state.exposure && state.exposure.turn === state.turn && state.exposure.place === state.location && state.exposure;
+    if (!def && !n.tension && !risk) return '';
+    return `<section class="eg-drama">
+        ${def ? `<div class="eg-drama-top"><span>◆ ROUTE · 0${r.phase + 1}</span><span>${phases[r.phase]}</span></div>
+            <strong>${def[0]}</strong>
+            <div class="eg-drama-line" aria-hidden="true">${phases.map((_, i) => `<i class="${i <= r.phase ? 'on' : ''}"></i>`).join('')}</div>
+            <p>${escapeHtml(r.end || (r.phase === 2 ? (r.choice === 'commit' ? 'Обещание дано' : 'Тайна раскрыта') : def[1]))}</p>
+            <details><summary>Поворотные моменты</summary>${(r.log || []).map(e => `<p><b>Ход ${e.turn}</b> · ${escapeHtml(e.quote)}</p>`).join('')}</details>` : ''}
+        ${n.tension ? Object.entries(feelings).map(([id, label]) => bar(label, '', n.tension[id] || 0, { cls: 'eg-drama-' + id })).join('') : ''}
+        ${risk ? `<div class="eg-drama-risk"><b>${risk.hit ? 'На грани раскрытия' : 'Риск помех'} · ${risk.chance}%</b><br>${risk.sources.map(k => hazards[k]).join(' · ')}</div>` : ''}
+    </section>`;
+}
 
 function sensitivityPanel(holder) {
     const rows = sensitivityRows(holder);
@@ -1608,7 +1800,7 @@ function cardHtml(state, name) {
             : big(T.partners, 'партнёров всего') + big(Object.values(T.all).reduce((a, b) => a + b, 0), 'актов всего') + big(n.orgasms + n.other.orgasms, '💦 оргазмов') + big(n.times, 'раз с тобой');
     const scopeNote = { you: 'Только то, что было между вами. Один раз — это одна встреча, сколько бы ответов она ни длилась.', others: 'Её жизнь без тебя: прошлое по карточке и то, что произошло в истории с другими.', all: 'Всё вместе: с тобой и с другими.' }[scope];
     const act = E.activityAt(n, state.time);
-    const knows = Object.entries(n.knows || {}).filter(([key, st]) => st >= 2 && state.npcs?.[key]);
+    const knows = Object.entries(n.knows || {}).filter(([key, st]) => st >= 1 && state.npcs?.[key]);
     const tastes = [
         n.likes.length ? `<div class="eg3-row"><small>💗 Нравится</small><div class="eg-chips">${chips(n.likes, 'eg-chip-like')}</div></div>` : '',
         n.spots.length ? `<div class="eg3-row"><small>✨ Чувствительные места</small><div class="eg-chips">${chips(n.spots, 'eg-chip-spot')}</div></div>` : '',
@@ -1630,12 +1822,13 @@ function cardHtml(state, name) {
         ${act ? `<div class="eg-now">🕐 Сейчас по распорядку: <b>${escapeHtml(act.doing_ru || act.doing_en)}</b>${act.where_ru ? ` · ${escapeHtml(act.where_ru)}` : ''} <small>до ${act.to}</small></div>` : ''}
         ${knows.length ? `<div class="eg-knows">💔 Знает про тебя и: ${knows.map(([key, st]) => `<b>${escapeHtml(state.npcs[key].name)}</b> (${E.STAGES[st].ru.toLowerCase()})`).join(', ')}</div>` : ''}
         <div data-status-details="${escapeHtml(n.name)}">${statusPanel(statusHolder(state, n.name))}</div>
-        <h4 class="eg-h eg-h-love">💗 Отношения</h4>
+        <h4 class="eg-h eg-h-love">Отношения</h4>
         <div class="eg2-sec eg3-pad">
             ${bar('Доверие', '🛡', n.trust, { min: -100, cls: 'eg-c-trust' })}
             ${bar('Привязанность', '💞', n.affection, { cls: 'eg-c-aff' })}
             ${bar('Влечение', '💘', n.attraction, { cls: 'eg-c-attr' })}
         </div>
+        ${state.eroge ? routePanel(state, n) : ''}
         ${state.eroge ? sensitivityPanel(n) : ''}
         <h4 class="eg-h eg-h-love">🪜 Ступени близости</h4>
         <div class="eg2-sec eg3-pad">${ladderHtml(n, state)}</div>
@@ -1683,7 +1876,7 @@ export function openCard(name) {
     const $b = $('#eg-card .eg-sheet-body');
     const paintCard = (keepScroll = false) => {
         const top = $b.scrollTop();
-        $b.html(`<div class="eg2-head eg3-head"><button class="eg2-x" data-card-back aria-label="Назад"><i class="fa-solid fa-arrow-left"></i></button><span class="eg-muted">Карточка персонажа</span></div>` + cardHtml(currentState(), who));
+        $b.html(`<div class="eg2-head eg3-head"><button class="eg2-x" data-card-back aria-label="Назад">${glyph("back")}</button><span class="eg-muted">Карточка персонажа</span></div>` + cardHtml(currentState(), who));
         $b.scrollTop(keepScroll ? top : 0);
     };
     paintCard();
@@ -1753,10 +1946,10 @@ function heroHtml(s) {
         const gear = E.gearFor(s, k);
         return `
         <div class="eg-skill-row">
-            <i class="eg2-ico">${sk.icon}</i>
-            <span>${sk.ru} <em class="eg-rank eg-rank-${v}">${E.RANKS[v]}</em>${E.hasAdvantage(s, k) ? ' <em class="eg-rank eg-rank-adv">✨ талант</em>' : ''}${gear ? ` <em class="eg-rank eg-rank-4" title="${escapeHtml(gear.name)}">+${gear.bonus} вещь</em>` : ''}<small class="eg-skill-hint">${E.TRAITS[k]?.hint || ''}</small></span>
+            <i class="eg2-ico eg-ink-${k}">${glyph(k)}</i>
+            <div class="eg-stat-copy">${sk.ru} <em class="eg-rank eg-rank-${v}">${E.RANKS[v]}</em>${E.hasAdvantage(s, k) ? ' <em class="eg-rank eg-rank-adv">✨ талант</em>' : ''}${gear ? ` <em class="eg-rank eg-rank-4" title="${escapeHtml(gear.name)}">+${gear.bonus} вещь</em>` : ''}<details class="eg-skill-info"><summary>${({ might: 'Мощь и выносливость', finesse: 'Скорость и точность', insight: 'Наблюдательность', charm: 'Влияние на людей', resolve: 'Самообладание', lore: 'Эрудиция', passion: 'Близость' })[k]}</summary>${E.TRAITS[k]?.hint || ''}</details></div>
             <span class="eg-dots">${pips(v, E.SKILL_MAX, 'eg-dot')}</span>
-            ${s.unspent > 0 && v < E.SKILL_MAX ? `<button class="eg-plus" data-spend="${k}" aria-label="Повысить">+</button>` : ''}
+            ${s.unspent > 0 && v < E.SKILL_MAX ? `<button class="eg-plus" data-spend="${k}" aria-label="Повысить навык «${sk.ru}»">+</button>` : ''}
         </div>`;
     }).join('');
     const picks = E.perkPicks(s);
@@ -1772,10 +1965,10 @@ function heroHtml(s) {
         mn: `Деньги меняются только по событию: тебе заплатили, наградили, ты нашёл, добыл, продал, купил или потерял. Каждое движение с причиной — в Журнале.${s.econ ? ` Цены в этом мире: обед ≈ ${s.econ.meal} ${escapeHtml(s.currency)}, день работы ≈ ${s.econ.day} ${escapeHtml(s.currency)}.` : ''}`,
     };
     return `
-        <div class="eg2-hero">
+        <section class="eg-dossier"><div class="eg2-hero">
             <div class="eg2-ring" style="--p:${pct}"><b>${s.level}</b><small>ур.</small></div>
             <div class="eg2-hero-main">
-                <b>${E.titleOf(s.level)}</b>
+                <b>${escapeHtml(ctx().name1 || 'Герой')}</b><span>${E.titleOf(s.level)}</span>
                 <small>${top ? 'Максимальный уровень' : `Опыт ${s.xp} из ${need}`}</small>
                 ${s.unspent ? `<span class="eg2-pill eg2-pill-gold">⬆ свободных очков: ${s.unspent}</span>` : ''}
             </div>
@@ -1783,11 +1976,12 @@ function heroHtml(s) {
         <div class="eg2-stats">
             <button class="eg2-stat" data-hint="hp"><small>Здоровье</small><b>${E.HARM[s.harm].ru}</b><span>${pips(3 - s.harm, 3, 'eg-pip eg-pip-hp')}</span></button>
             <button class="eg2-stat" data-hint="st"><small>Силы</small><b>${s.spent ? 'Выдохся' : `${E.energyOf(s)} из ${E.STRESS_MAX}`}</b><span>${pips(E.energyOf(s), E.STRESS_MAX, 'eg-pip eg-pip-st')}</span></button>
-            <button class="eg2-stat" data-hint="mn"><small>Деньги</small><b>${escapeHtml(s.currency)} ${s.money}</b><span class="eg-muted">${s.ledger?.length ? `${s.ledger.at(-1).amount > 0 ? '+' : '−'}${Math.abs(s.ledger.at(-1).amount)} недавно` : 'что это?'}</span></button>
+            <button class="eg2-stat" data-hint="mn"><small>Деньги</small><b>${escapeHtml(s.currency)} ${s.money}</b><span class="eg-muted">${s.ledger?.length ? `${s.ledger.at(-1).amount > 0 ? '+' : '−'}${Math.abs(s.ledger.at(-1).amount)} недавно` : 'Баланс'}</span></button>
         </div>
+        </section>
         ${statusPanel(s)}
         ${Object.entries(hints).map(([k, t]) => `<p class="eg2-hint" data-for="${k}" hidden>${t}</p>`).join('')}
-        <div class="eg-enc-start">${s.enc ? '<span class="eg-muted">Идёт сцена — панель над полем ввода</span>' : '<button class="eg-btn eg-btn-soft" data-enc="nsfw">💗 Сцена близости</button><button class="eg-btn eg-btn-soft" data-enc="combat">⚔️ Бой</button>'}</div>
+        <div class="eg-enc-start">${s.enc ? '<span class="eg-muted">Идёт сцена — панель над полем ввода</span>' : `<button class="eg-btn eg-btn-soft" data-enc="nsfw">${glyph("charm")} Близость</button><button class="eg-btn eg-btn-soft" data-enc="combat">${glyph("combat")} Бой</button>`}</div>
         <h4 class="eg-h">Навыки <small>от 0 до ${E.SKILL_MAX}, очко за уровень</small></h4>
         <div class="eg2-sec">${skills}</div>
         ${perksHtml}
@@ -1803,36 +1997,38 @@ function heroHtml(s) {
 function peopleHtml(s) {
     const list = Object.values(s.npcs).map(n => E.ensureNpc(E.clone(n))).sort((a, b) => (b.present - a.present) || (b.seen - a.seen));
     if (!list.length) return '<div class="eg2-empty"><i>🫂</i><b>Пока никого</b><small>Знакомства появятся по ходу истории: игра сама заведёт карточку на каждого, кого ты встретишь.</small></div>';
-    const mini = (icon, v, min = 0) => `<span class="eg2-mbar"><em>${icon}</em><i><u style="width:${Math.max(0, Math.min(100, Math.round((v - min) / (100 - min) * 100)))}%"></u></i><b>${v}</b></span>`;
-    return list.map(n => {
+    const ch = currentCharacter();
+    const mini = (icon, v) => `<span class="eg2-mbar"><em>${icon}</em><i><u style="${v < 0 ? 'background:#ff868e;' : ''}width:${Math.min(100, Math.abs(v))}%"></u></i><b>${v}</b></span>`;
+    return `<div class="eg-roster"><b>Персонажи</b><span>Рядом ${list.filter(n => n.present).length} из ${list.length}</span></div>` + list.map(n => {
         const last = n.diary?.at?.(-1);
         return `
         <button class="eg2-npc" style="--c:#${n.color}" data-card="${escapeHtml(n.name)}">
-            <span class="eg2-ava">${escapeHtml(n.name.slice(0, 1).toUpperCase())}</span>
+            ${ch?.avatarUrl && E.sameName(ch.name, n.name) ? `<img class="eg2-ava" src="${escapeHtml(ch.avatarUrl)}" alt="">` : `<span class="eg2-ava">${escapeHtml(n.name.slice(0, 1).toUpperCase())}</span>`}
             <span class="eg2-npc-main">
                 <span class="eg2-npc-head"><b>${escapeHtml(n.name)}</b>${n.present ? '<span class="eg-here">рядом</span>' : ''}${statusIcons(statusHolder(s, n.name))}</span>
                 <span class="eg2-npc-sub">${E.STAGES[n.stage].icon} ${escapeHtml(E.loveStatus(n))} · ${E.tierOf(n.trust).ru.toLowerCase()}${n.lust >= 40 ? ' · 🔥 возбуждена' : ''}</span>
+                ${s.eroge && routes[n.route?.id] ? `<small class="eg-thread">◆ ${routes[n.route.id][0]} · ${escapeHtml(n.route.end || phases[n.route.phase])}</small>` : ''}
                 <span class="eg2-mbars">${mini('🛡', n.trust)}${mini('💞', n.affection)}${mini('💘', n.attraction)}</span>
                 ${last ? `<small class="eg2-npc-last">📔 ${escapeHtml(last.ru)}</small>` : ''}
             </span>
-            <i class="fa-solid fa-chevron-right"></i>
+            ${glyph('next')}
         </button>`;
     }).join('') + '<p class="eg-muted eg-small">🛡 доверие · 💞 привязанность · 💘 влечение. Нажми на персонажа, чтобы открыть карточку.</p>';
 }
 
 function itemsHtml(s) {
-    const shop = s.shop && s.shop.location === s.location ? s.shop : null;
+    const shop = E.localShop(s);
     const present = Object.values(s.npcs).filter(n => n.present);
     const inv = s.items.length ? s.items.map((name, i) => {
         const g = s.gear?.[name] || {};
         const fx = E.ITEM_EFFECTS[g.effect];
-        const usable = fx && (g.effect === 'heal' ? s.harm > 0 : s.stress > 0);
+        const usable = E.canConsume(s, name);
         const sell = shop?.available ? E.sellPrice(s, name) : 0;
         return `
         <div class="eg2-item">
             <i class="eg2-ico">${fx ? fx.icon : g.skill ? E.SKILLS[g.skill].icon : '📦'}</i>
             <div class="eg2-item-main">
-                <b>${escapeHtml(name)}${g.consumable && g.qty > 1 ? ` <em>×${g.qty}</em>` : ''}</b>
+                <b>${escapeHtml(name)}${g.qty > 1 ? ` <em>×${g.qty}</em>` : ''}</b>
                 <small>${[g.skill && g.bonus ? `+${g.bonus} ${E.SKILLS[g.skill].ru.toLowerCase()}` : '', fx ? fx.ru : '', g.desc ? escapeHtml(g.desc) : '', g.value ? `стоит ≈ ${g.value} ${escapeHtml(s.currency)}` : ''].filter(Boolean).join(' · ') || 'обычная вещь'}</small>
                 <div class="eg2-item-acts">
                     ${fx ? `<button class="eg2-act" data-use="${i}" ${usable ? '' : 'disabled'}>${fx.icon} Использовать</button>` : ''}
@@ -2181,7 +2377,7 @@ export async function init() {
     const c = ctx();
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
-    ev.on(et.CHAT_CHANGED, () => { pendingRound = null; setTimeout(refresh, 50); });
+    ev.on(et.CHAT_CHANGED, () => { if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
     ev.on(et.CHAT_COMPLETION_PROMPT_READY, protectStoryPrompt);
     ev.on(et.GENERATE_AFTER_COMBINE_PROMPTS, protectStoryPrompt);
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {
@@ -2202,7 +2398,7 @@ export async function init() {
     ensureSheets();
     addHubTile();
     setTimeout(() => { addHubTile(); patchBack(); }, 1500);
-    globalThis.ElephantGame = { isActive, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openCard, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
+    globalThis.ElephantGame = { isActive, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
     refresh();
     log('game mode ready');
 }

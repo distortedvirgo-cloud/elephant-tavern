@@ -1,3 +1,4 @@
+import { withoutDrafts } from './visible.js';
 /*
  * Elephant Stage — the pure part of image prompting: templates, tag clean-up, styles.
  * No browser imports, so it can be tested in Node.
@@ -29,14 +30,14 @@ export const PROMPT_SYSTEM = 'You write prompts for Anima, an anime image model 
  * instead of falling back to "the character posing".
  * Anima prompt order: [safety] [count] [character + series tags] [ACTION tags] [general tags] + one sentence.
  */
-const ANIMA_RULES = `Answer in exactly two lines:
+const ANIMA_RULES = `Include these two lines after the requested frame and identity fields:
 SCENE: who is IN FOCUS at the last moment of the story — only the characters directly involved in the main action (usually one or two, three at most; the viewer does not count) — and for each: body type, where they are in the frame, what they are doing right now (the act, the position, where hands and mouths are, what is undressed). Leave everyone else out: bystanders, guards, crowds and characters in the background are not named, tagged or described at all — the image model mixes up characters, so fewer is better. Draw what the eye sees: a disguised or transformed character is drawn in their current form.
 PROMPT: the Anima prompt, one line, in this order:
 1. one rating tag by what is visible now: safe (nothing sexual), sensitive (a kiss, an embrace, suggestive poses, underwear), nsfw (nudity), explicit (a sex act or exposed genitals);
 2. count tags for the characters in focus only, together: humans as 1girl / 1boy / 2girls / 1boy 2girls…; feral (animal-bodied) characters are not counted as girls or boys — they get "feral" plus their species ("pony", "dragon"…), "quadruped", "hooves". Several characters: also "multiple girls" / "multiple boys" or "duo" / "group". A partner seen only in part still counts ("faceless male" / "faceless female" when the face is out of frame); add "no humans" only when no human is visible at all; a human next to a feral character adds "human, interspecies". Feral characters never get 1girl/1boy, hands or fingers;
-3. the Danbooru character tag (and copyright tag) of every known canon character in focus, {{char}} first, exactly as Danbooru writes them, in full. {{char}}'s is given below as "Exact tag": copy it character for character, never shorten it to a first name or a nickname. Never invent a tag for an original character (no "name (original)"): they are drawn from appearance tags only. A disguised character is tagged as the one they look like right now, plus a hint of the tell (e.g. "glowing green eyes"), not as their true self;
+3. the Danbooru character tag (and copyright tag) of every known canon character in focus, {{char}} first ONLY if visible in their usual form, exactly as Danbooru writes them, in full. {{char}}'s is given below as "Exact tag": copy it character for character, never shorten it to a first name or a nickname. Never invent a tag for an original character (no "name (original)"): they are drawn from appearance tags only. A disguised character is tagged as the one they look like right now, plus a hint of the tell (e.g. "glowing green eyes"), not as their true self;
 4. ACTION tags right after them — this is the picture, never skip it. Interaction: hug, kiss, holding hands, hand on another's cheek, fighting, arguing, pointing, feeding, eye contact, back-to-back… Sex, named plainly: sex, vaginal, anal, fellatio, cunnilingus, handjob, paizuri, fingering, masturbation, grabbing another's breast, girl on top, cowgirl position, reverse cowgirl position, missionary, doggystyle, from behind, standing sex, straddling, threesome, spread legs, penis, pussy, nipples, nude / completely nude / topless / clothes pulled aside, cum, sweat, saliva, motion lines;
-5. appearance in per-character blocks, so looks don't blend: right after each character's name tag (or, for an original character, as one group) put that character's own look — {{char}}'s from the reference (the story's current clothing or nudity overrides it), a canon side character only their 2–4 most telling tags (coat/hair colours, outfit), an original side character 2–4 key tags; then the expressions the story describes right now; then framing that keeps the focus on the interaction (close-up / upper body for one face or a kiss, cowboy shot or full body for bodies in contact), camera angle, lighting, location, time of day. Keep only tags that matter: about 30–45 tags in all;
+5. appearance in per-character blocks, so looks don't blend: after the action tags, group by character in the same order and put that character's own look — {{char}}'s from the reference (the story's current clothing or nudity overrides it), a canon side character only their 2–4 most telling tags (coat/hair colours, outfit), an original side character 2–4 key tags; then the expressions the story describes right now; then framing that keeps the focus on the interaction (close-up / upper body for one face or a kiss, cowboy shot or full body for bodies in contact), camera angle, lighting, location, time of day. Keep only tags that matter: about 30–45 tags in all;
 6. then one or two short plain-English sentences that start with the exact number of characters ("Two characters:", "One character:") and place each by body type and colours — who is where (left, right, foreground, behind) and who does what to whom ("Two characters: on the left a black changeling pony queen corners a small lavender unicorn pony who backs against the wall") — not the mood.
 Lowercase tags, spaces instead of underscores, no quality or style tags (the app adds them), no weights, max 90 words. If nothing physical is happening, show the characters' current poses and expressions instead.`;
 
@@ -116,13 +117,54 @@ export function fixTags(prompt) {
     return tags.join(', ');
 }
 
-/** Takes the PROMPT line out of the helper's answer (falls back to the whole text). */
+/** Keep a wrapped composition sentence, but never send planning fields as tags. */
 export function extractPrompt(out) {
-    const text = String(out ?? '').trim();
-    const m = text.match(/PROMPT\s*:\s*([\s\S]+)/i);
-    let p = m ? m[1] : text.replace(/^SCENE\s*:.*$/im, '');
-    p = p.split('\n').map(l => l.trim()).filter(Boolean)[0] || '';
-    return p.replace(/^(prompt|image prompt)\s*:\s*/i, '').replace(/^["'`\s]+|["'`\s]+$/g, '');
+    const lines = withoutDrafts(out).split(/\r?\n/)
+        .map(l => l.trim().replace(/^`{3}.*$/, '').replace(/\*\*/g, '').trim()).filter(Boolean);
+    const field = /^(?:image )?prompt\s*:/i;
+    const start = lines.findIndex(l => field.test(l));
+    const meta = /^(?:frame|scene|identity|negative(?: prompt)?|note|explanation|rating|prompt)\s*:/i;
+    if (start < 0 && lines.some(l => meta.test(l))) return '';
+    const parts = [];
+    for (const line of lines.slice(Math.max(start, 0))) {
+        const part = line.replace(field, '').trim();
+        if (meta.test(part)) break;
+        if (part) parts.push(part);
+    }
+    return parts.join(' ').replace(/^["'`\s]+|["'`\s]+$/g, '');
+}
+
+export function prepareIllustration(out, { mode, look, name, exact, dna }) {
+    out = withoutDrafts(out).replace(/\*\*/g, '');
+    let frame = mode === 'auto' ? extractFrame(out) : mode;
+    if (frame === 'duo' && !look) frame = 'pov';
+    const identity = String(out).match(/^\s*(?:\*\*)?IDENTITY\s*:\s*\**\s*(present|absent|altered)\b/im)?.[1]?.toLowerCase();
+    const visible = identity === 'present' || (!identity && frame === 'portrait');
+    const raw = extractPrompt(out);
+    if (!raw) throw new Error('В ответе нет описания кадра. Попробуйте ещё раз.');
+    const bare = String(name || '').trim().toLowerCase();
+    const excluded = new Set();
+    if (identity === 'absent' || identity === 'altered') {
+        excluded.add(bare);
+        if (exact) excluded.add(exact.split(',')[0].trim().toLowerCase());
+    } else if (bare && dna && !dna.toLowerCase().includes(bare)) excluded.add(bare);
+    let prompt = firstPerson(fixTags(raw)).split(',').map(t => t.trim()).filter(t => {
+        if (!t || excluded.has(t.toLowerCase())) return false;
+        if (frame === 'duo' && /^(solo|faceless (male|female))$/i.test(t)) return false;
+        return frame === 'pov' || !/^pov hands?$/i.test(t);
+    }).join(', ');
+    if (visible && exact) prompt = enforceCharTag(prompt, exact);
+    if (!prompt) throw new Error('Пустое описание кадра');
+    // Keep the staging sentence intact when a long tag list needs trimming.
+    const pos = prompt.search(/\b(?:one|two|three) characters?\s*:/i);
+    const tail = pos > 0 ? prompt.slice(pos) : '';
+    const budget = 120 - (tail ? tail.split(/\s+/).length : 0);
+    if (tail && budget >= 30 && prompt.split(/\s+/).length > 120) {
+        const tags = prompt.slice(0, pos).split(',').map(t => t.trim()).filter(Boolean);
+        while (tags.length && tags.join(' ').split(/\s+/).length > budget) tags.pop();
+        prompt = [...tags, tail].join(', ');
+    }
+    return { prompt: prompt.split(/\s+/).slice(0, 120).join(' '), mode: frame };
 }
 
 export function fill(t, vars) {
@@ -141,11 +183,11 @@ export function negativeFor(prompt, base = '') {
    "anime coloring" keeps it from glossy AI slop). */
 export const STYLES = {
     // The user's pick: two artists blended so it is nobody's single style (tested on Anima, 1K).
-    csr: 'masterpiece, best quality, newest, @cutesexyrobutts, @krekkov, mature female, tall female',
+    csr: 'masterpiece, best quality, newest, @cutesexyrobutts, @krekkov',
     // Bold lineart, flat colour, adult proportions (picked in tests against the user's references: tall bodies, no chibi).
-    bold: 'masterpiece, best quality, newest, bold lineart, flat color, cel shading, shiny skin, warm colors, mature female, tall female, long legs, realistic proportions',
-    flat: 'masterpiece, best quality, newest, flat color, bold lineart, thick lineart, simple shading, shiny skin, mature female, tall female, realistic proportions',
-    vivid: 'masterpiece, best quality, newest, bold lineart, thick lineart, flat color, cel shading, glossy skin, saturated colors, warm palette, curvy, mature female, tall female, long legs',
+    bold: 'masterpiece, best quality, newest, bold lineart, flat color, cel shading, shiny skin, warm colors',
+    flat: 'masterpiece, best quality, newest, flat color, bold lineart, thick lineart, simple shading, shiny skin',
+    vivid: 'masterpiece, best quality, newest, bold lineart, thick lineart, flat color, cel shading, glossy skin, saturated colors, warm palette',
     // Glossy modern fan-art look (picked from the user's references): thick clean outlines, shiny skin, warm vivid colour.
     glossy: 'masterpiece, best quality, newest, @novenine, shiny skin, thick outlines, cel shading, vibrant colors',
     glossy_plump: 'masterpiece, best quality, newest, @novenine, @zankuro, shiny skin, thick outlines, cel shading, vibrant colors',
@@ -154,14 +196,15 @@ export const STYLES = {
     western: 'masterpiece, best quality, newest, realistic proportions, lineart, flat shading, shiny skin, muted colors, realistic background, photo background',
     comic: 'masterpiece, best quality, newest, western comics (style), realistic, thin lineart, cel shading, shiny skin, muted colors, detailed background',
     semireal: 'masterpiece, best quality, newest, digital art, semi-realistic, clean lineart, soft cel shading, natural colors, glossy highlights, detailed realistic background',
+    novel: 'masterpiece, best quality, visual novel cg, fine lineart, layered cel shading, atmospheric perspective, subtle reflected light, detailed background',
     anime: 'masterpiece, best quality, newest, anime screenshot, anime coloring',
     art: 'masterpiece, best quality, newest, highres, official art',
 };
 /** Pushes the non-anime styles away from the anime look the model defaults to. */
 const NO_SIGN = 'signature, artist name, twitter username, patreon username, watermark, logo';
-const TALL = 'chibi, child, petite, short, big head, white outline, sticker';
+const TALL = 'chibi, child, big head, white outline, sticker';
 const MARKS = 'patreon logo, web address, signature, artist name, twitter username, patreon username, watermark, logo';
-const STYLE_NEGATIVE = { csr: `${MARKS}, chibi, child, petite, big head, white outline, sticker, border, letterboxed, multiple views, panels, split screen`, bold: `${NO_SIGN}, ${TALL}`, flat: `${NO_SIGN}, ${TALL}, gradient, soft shading`, vivid: `${NO_SIGN}, ${TALL}, anime screenshot, soft shading`, glossy: `${NO_SIGN}, chibi, big head`, glossy_plump: NO_SIGN, glossy_soft: NO_SIGN, western: 'anime screenshot, anime coloring, chibi', comic: 'anime screenshot, anime coloring, chibi', semireal: 'anime screenshot, chibi' };
+const STYLE_NEGATIVE = { csr: `${MARKS}, chibi, child, big head, white outline, sticker, border, letterboxed, multiple views, panels, split screen`, bold: `${NO_SIGN}, ${TALL}`, flat: `${NO_SIGN}, ${TALL}, gradient, soft shading`, vivid: `${NO_SIGN}, ${TALL}, anime screenshot, soft shading`, glossy: `${NO_SIGN}, chibi, big head`, glossy_plump: NO_SIGN, glossy_soft: NO_SIGN, western: 'anime screenshot, anime coloring, chibi', comic: 'anime screenshot, anime coloring, chibi', semireal: 'anime screenshot, chibi' };
 export const styleNegative = (settings) => STYLE_NEGATIVE[settings?.style] || '';
 
 export function stylePrefixFor(settings) {
@@ -176,7 +219,7 @@ export function stylePrefixFor(settings) {
 
 /** Splits the helper's two-line answer: { tag: "char tag, copyright tag" | "", look: "…" }. */
 export function parseDna(out) {
-    const text = String(out ?? '').trim();
+    const text = withoutDrafts(out).trim();
     const clean = (x) => String(x || '').trim().replace(/^["'`\s]+|["'`.\s]+$/g, '').toLowerCase().replace(/_/g, ' ');
     let tag = clean(text.match(/^\s*TAG\s*:\s*(.+)$/im)?.[1]);
     if (/^(none|no|n\/a|-|original)\b/.test(tag)) tag = '';

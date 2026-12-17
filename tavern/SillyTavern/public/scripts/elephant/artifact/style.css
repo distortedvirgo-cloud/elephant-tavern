@@ -327,3 +327,6 @@
     background: transparent;
     color: var(--ea-muted);
 }
+.ea-proof { font-size: .86rem; line-height: 1.4; color: #d7cedc; overflow-wrap: anywhere; }
+.ea-proof summary { cursor: pointer; padding: .45rem; }
+.ea-proof p { text-align: left; margin: .25rem .4rem; border-inline-start: 2px solid #bca384; padding-inline-start: .7rem; }

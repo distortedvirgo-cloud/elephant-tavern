@@ -1,42 +1,28 @@
 import dagre from '../../../lib/dagre/dagre-1.1.5.js';
 
-import { placeVisits } from './place-history.js';
+import { buildPlaces, placeKey } from './place-history.js';
 
 const width = 128;
 const height = 56;
-const normalize = text => typeof text === 'string' ? text.trim().replace(/\s+/g, ' ') : '';
-
-function placeGraph(initial, chat, state) {
+function placeGraph(nodes) {
     const graph = new dagre.graphlib.Graph();
-    graph.setGraph({ rankdir: 'TB', nodesep: 26, ranksep: 50, marginx: 18, marginy: 20, ranker: 'tight-tree' });
-    const ids = new Map();
-    let previous;
-    function visit(location) {
-        const label = normalize(location);
-        if (!label) return;
-        const key = label.toLowerCase();
-        if (!ids.has(key)) {
-            const id = String(ids.size);
-            ids.set(key, id);
-            graph.setNode(id, { label, width, height, exits: new Set() });
+    graph.setGraph({ rankdir: 'TB', nodesep: 24, ranksep: 44, marginx: 18, marginy: 20, ranker: 'tight-tree' });
+    for (const node of nodes) graph.setNode(node.id, { ...node, width, height });
+    for (const { id, exits } of nodes) {
+        for (const to of exits) {
+            if (graph.hasEdge(to, id)) graph.edge(to, id).both = true;
+            else graph.setEdge(id, to, { both: false });
         }
-        const id = ids.get(key);
-        if (previous !== undefined && previous !== id) {
-            graph.node(previous).exits.add(id);
-            // The same corridor gets a second arrowhead once a return trip occurs.
-            if (graph.hasEdge(id, previous)) graph.edge(id, previous).both = true;
-            else if (!graph.hasEdge(previous, id)) graph.setEdge(previous, id, { both: false });
-        }
-        previous = id;
     }
-    for (const label of placeVisits(initial, chat, state)) visit(label);
-    if (ids.size) dagre.layout(graph);
-    return { graph, current: ids.get(normalize(state.location).toLowerCase()) };
+    if (nodes.length) dagre.layout(graph);
+    return graph;
 }
 
-export function renderMap(panel, initial, chat, state, escape) {
-    const { graph, current } = placeGraph(initial, chat, state);
-    panel.innerHTML = '<h3 class="eg-title">Карта мест</h3>';
+export function renderMap(panel, initial, chat, state, escape, travel) {
+    const { nodes, current, route } = buildPlaces(initial, chat, state);
+    const graph = placeGraph(nodes);
+    panel.className = 'eg-atlas';
+    panel.innerHTML = `<header><strong>Карта мест</strong><small>Открыто · ${nodes.length}</small></header>`;
     if (!graph.nodeCount()) {
         panel.insertAdjacentHTML('beforeend', '<p class="eg-muted">В этом чате пока не зафиксировано место действия.</p>');
         return;
@@ -44,6 +30,7 @@ export function renderMap(panel, initial, chat, state, escape) {
     const ids = graph.nodes();
     const size = graph.graph();
     panel.insertAdjacentHTML('beforeend', `
+        ${ids.length > 12 ? '<input type="search" class="eg-find-place" aria-label="Поиск по названию" placeholder="Поиск по названию…"><div class="eg-place-results" hidden></div>' : ''}
         <div class="eg-map-tools">
             <select class="text_pole" aria-label="Найти место">${ids.map(id => `<option value="${id}">${escape(graph.node(id).label)}</option>`).join('')}</select>
             <button data-map="here" ${current === undefined ? 'disabled' : ''}>Где я</button>
@@ -54,12 +41,12 @@ export function renderMap(panel, initial, chat, state, escape) {
                     <defs><marker id="eg-map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#bac2ce"/></marker></defs>
                     ${graph.edges().map(edge => {
                         const { points, both } = graph.edge(edge);
-                        return `<polyline points="${points.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#949ba7" stroke-width="2" marker-end="url(#eg-map-arrow)" ${both ? 'marker-start="url(#eg-map-arrow)"' : ''}/>`;
+                        return `<polyline data-path="${edge.v}-${edge.w}" points="${points.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#949ba7" stroke-width="2" marker-end="url(#eg-map-arrow)" ${both ? 'marker-start="url(#eg-map-arrow)"' : ''}/>`;
                     }).join('')}
                 </svg>
                 ${ids.map(id => {
                     const node = graph.node(id);
-                    return `<button class="eg-map-node" data-node="${id}" style="left:${node.x - width / 2}px;top:${node.y - height / 2}px;width:${width}px;height:${height}px" title="${escape(node.label)}">
+                    return `<button class="eg-map-node" data-node="${id}" data-current="${id === current}" style="left:${node.x - width / 2}px;top:${node.y - height / 2}px;width:${width}px;height:${height}px" title="${escape(node.label)}">
                         <span>${escape(node.label)}</span>${id === current ? '<small>Вы здесь</small>' : ''}
                     </button>`;
                 }).join('')}
@@ -80,22 +67,60 @@ export function renderMap(panel, initial, chat, state, escape) {
         spacer.style.height = size.height * scale + 'px';
         plane.style.transform = `scale(${scale})`;
         const p = graph.node(selected);
-        view.scrollTo(spacer.offsetLeft + p.x * scale - view.clientWidth / 2, p.y * scale - view.clientHeight / 2);
+        view.scrollTo(Math.max(0, p.x * scale - view.clientWidth / 2), Math.max(0, p.y * scale - view.clientHeight / 2));
+        panel.querySelector('[data-map="fit"]').textContent = 'Вся карта · ' + Math.round(100 * scale) + '%';
     }
     function select(id, center) {
         panel.querySelector(`[data-node="${selected}"]`).setAttribute('aria-pressed', 'false');
         selected = id;
         picker.value = id;
         panel.querySelector(`[data-node="${id}"]`).setAttribute('aria-pressed', 'true');
-        const { label, exits } = graph.node(id);
-        detail.innerHTML = `<b>${escape(label)}</b><small>${exits.size ? 'Отсюда переходили' : 'Из этого места пока нет записанных переходов.'}</small>
-            ${[...exits].map(to => `<button data-exit="${to}">→ ${escape(graph.node(to).label)}</button>`).join('')}`;
-        if (center) zoom(Math.max(scale, 0.8));
+        const { label, exits, arrivals, visits } = nodes[id];
+        const path = route(id);
+        const steps = new Set(path);
+        const edges = new Set();
+        for (let i = 1; i < path.length; i++) {
+            edges.add(path[i - 1] + '-' + path[i]);
+            edges.add(path[i] + '-' + path[i - 1]);
+        }
+        for (const el of plane.querySelectorAll('[data-path]')) el.classList.toggle('eg-route', edges.has(el.dataset.path));
+        for (const el of plane.querySelectorAll('[data-node]')) el.classList.toggle('eg-route', steps.has(el.dataset.node));
+        const link = (to, symbol) => `<button data-exit="${to}">${symbol} ${escape(nodes[to].label)}</button>`;
+        const back = [...arrivals].filter(from => !exits.has(from));
+        const explore = !path.length && nodes[current]?.arrivals.has(id);
+        const directions = path.length > 1
+            ? `<div class="eg-route-steps">${path.map(at => escape(nodes[at].label)).join(' → ')}</div>`
+            : id === current ? '' : '<small>Обратный путь пока не проверен.</small>';
+        const next = explore ? id : path[1];
+        detail.innerHTML = `<b>${escape(label)} · посещений ${visits}</b>${directions}
+            ${next !== undefined && travel ? `<button class="eg-route-go" data-next="${next}" data-explore="${explore}">${explore ? 'Проверить путь' : 'Первый шаг'} → ${escape(nodes[next].label)}</button><small>Действие появится в поле ввода</small>` : ''}
+            ${exits.size ? '<small>Пройденные выходы</small>' + [...exits].map(to => link(to, '→')).join('') : ''}
+            ${back.length ? '<small>Входы · возврат не проверен</small>' + back.map(from => link(from, '←')).join('') : ''}`;
+        if (center) zoom(scale < 0.65 ? 0.9 : scale);
     }
     const fit = () => zoom(Math.min(1, view.clientWidth / size.width, view.clientHeight / size.height));
+    const search = panel.querySelector('.eg-find-place');
+    const results = panel.querySelector('.eg-place-results');
+    if (search) search.oninput = () => {
+        const query = placeKey(search.value);
+        results.hidden = !query;
+        if (!query) return;
+        const found = nodes.filter(node => placeKey(node.label).includes(query));
+        results.innerHTML = found.map(node => `<button data-exit="${node.id}">${escape(node.label)}</button>`).join('')
+            || '<small>Такого места пока нет на карте</small>';
+    };
     panel.onclick = event => {
         const button = event.target.closest('button');
         if (!button) return;
+        if (search && !results.hidden) {
+            results.hidden = true;
+            search.value = '';
+            search.blur();
+        }
+        if (button.dataset.next !== undefined) {
+            travel?.(nodes[button.dataset.next].label, button.dataset.explore === 'true');
+            return;
+        }
         if (button.dataset.node !== undefined) select(button.dataset.node, scale < 0.65);
         if (button.dataset.exit !== undefined) select(button.dataset.exit, true);
         switch (button.dataset.map) {
@@ -108,6 +133,6 @@ export function renderMap(panel, initial, chat, state, escape) {
     picker.onchange = () => select(picker.value, true);
     select(selected, false);
     requestAnimationFrame(() => {
-        if (panel.isConnected) zoom(Math.max(0.75, Math.min(1, view.clientWidth / size.width, view.clientHeight / size.height)));
+        if (panel.isConnected) zoom(Math.max(0.82, Math.min(1, view.clientWidth / size.width, view.clientHeight / size.height)));
     });
 }

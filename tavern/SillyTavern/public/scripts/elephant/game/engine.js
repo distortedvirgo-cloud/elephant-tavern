@@ -1,3 +1,4 @@
+import { dramaPrompt, updateDrama, evidenced } from './routes.js';
 import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensitivity.js';
 /*
  * Elephant Game — the rules engine. Pure functions, no DOM, no LLM.
@@ -248,6 +249,8 @@ export function mergeNpcs(s, keepName, dropName) {
     if (keep.other.past == null) keep.other.past = drop.other.past;
     keep.positions = uniq(keep.positions, drop.positions, 12); keep.places = uniq(keep.places, drop.places, 10);
     keep.likes = uniq(keep.likes, drop.likes, 10); keep.spots = uniq(keep.spots, drop.spots, 6);
+    if ((drop.tension?.turn ?? -1) > (keep.tension?.turn ?? -1)) keep.tension = drop.tension;
+    if ((drop.route?.phase ?? -1) > (keep.route?.phase ?? -1)) keep.route = drop.route;
     keep.sensitivity = mergeSensitivity(keep.sensitivity, drop.sensitivity);
     keep.limits = uniq(keep.limits, drop.limits, 6); keep.dislikes = uniq(keep.dislikes, drop.dislikes, 6);
     keep.deeds = uniq(keep.deeds, drop.deeds, 12);
@@ -593,6 +596,7 @@ export function ensureState(s) {
     s.pace ??= 'medium';
     s.era ??= '';
     s.gear ??= {};
+    s.log ??= [];
     s.offers ??= [];
     expireQuestOffers(s);
     s.pending ??= [];
@@ -672,18 +676,29 @@ export function moneyOp(s, op, notes = []) {
 export const ITEM_EFFECTS = { heal: { ru: 'лечит раны', icon: '🩹' }, calm: { ru: 'снимает стресс', icon: '🍵' } };
 
 /** Uses a consumable with an effect. Returns notes, or null when it can't be used now. */
+// The tracker may describe a menu action again in the very next story reply.
+export function markInventoryAction(s, name, kind, qty = 1, price = 0) {
+    s.inventoryActions = [...(s.inventoryActions || []), { name, kind, qty, price }].slice(-50);
+}
+
+export function canConsume(s, name) {
+    const effect = s.gear?.[name]?.effect;
+    if (effect === 'heal') return s.harm > 0 || ST.has(s, 'poisoned') || ST.has(s, 'bleeding');
+    return effect === 'calm' && s.stress > 0;
+}
+
 export function consumeItem(s, name, userName = 'The player') {
     const g = s.gear?.[name];
-    if (!g || !ITEM_EFFECTS[g.effect]) return null;
+    if (!canConsume(s, name)) return null;
     const notes = [];
     if (g.effect === 'heal') {
         const sick = ['poisoned', 'bleeding'].filter(id => ST.has(s, id));
-        if (!(s.harm > 0) && !sick.length) return null;
         for (const id of sick) { ST.remove(s, id); notes.push({ kind: 'status_end', name: '', id }); }
         if (s.harm > 0) { notes.push({ kind: 'harm', from: s.harm, to: s.harm - 1 }); s.harm -= 1; }
     }
-    if (g.effect === 'calm') { if (!(s.stress > 0)) return null; strain(s, -3, notes, name); }
+    if (g.effect === 'calm') strain(s, -3, notes, name);
     useItem(s, name, 1, notes);
+    markInventoryAction(s, name, 'use');
     s.pending = [...(s.pending || []), `${userName} used ${name} (${g.effect === 'heal' ? 'wounds treated' : 'nerves settled'}; already counted)`];
     return notes;
 }
@@ -692,7 +707,7 @@ export function consumeItem(s, name, userName = 'The player') {
 export function giftItem(s, name, npcName, userName = 'The player') {
     const g = s.gear?.[name];
     const npc = Object.values(s.npcs || {}).find(n => n.name === npcName);
-    if (!s.items.includes(name) || !npc) return null;
+    if (!s.items.includes(name) || !npc?.present) return null;
     ensureNpc(npc);
     const notes = [];
     const worth = Number(g?.value) || 0;
@@ -703,7 +718,26 @@ export function giftItem(s, name, npcName, userName = 'The player') {
     notes.push({ kind: 'gift', name: npc.name, item: name, affection: aff });
     npc.diary = [...(npc.diary || []), { time: s.time, ru: `Подарок: ${name}`, en: `${userName} gave ${npc.name} a gift: ${name}` }].slice(-12);
     useItem(s, name, 1, []);
+    markInventoryAction(s, name, 'gift');
     s.pending = [...(s.pending || []), `${userName} gives ${npc.name} a gift: ${name} (the item has already left ${userName}'s bag; show ${npc.name}'s reaction in character)`];
+    return notes;
+}
+
+export function localShop(s) {
+    const shop = s.shop;
+    return shop && shop.location === s.location && s.turn >= shop.turn && s.turn - shop.turn < 30 ? shop : null;
+}
+
+export function purchase(s, index, userName) {
+    const shop = localShop(s);
+    const it = shop?.available && shop.items?.[index];
+    if (!it || !it.name_ru?.trim() || Object.hasOwn(Object.prototype, it.name_ru.trim())
+        || !Number.isSafeInteger(it.price) || it.price <= 0 || it.price > s.money) return null;
+    const notes = [];
+    if (!moneyOp(s, { amount: -it.price, kind: 'purchase', who: shop.place, why_ru: it.name_ru }, notes)) return null;
+    addItem(s, it, notes);
+    markInventoryAction(s, it.name_ru, 'purchase', it.qty || 1, it.price);
+    s.pending = [...(s.pending || []), `${userName} bought ${it.name_ru}${it.qty > 1 ? ' ×' + it.qty : ''} for ${it.price} ${s.currency} (already counted)`];
     return notes;
 }
 
@@ -718,6 +752,7 @@ export function sellItem(s, name, place = '', userName = 'The player') {
     if (!price || !s.items.includes(name)) return null;
     const notes = [];
     useItem(s, name, 1, []);
+    markInventoryAction(s, name, 'sale', 1, price);
     notes.push({ kind: 'item', name, delta: -1 });
     moneyOp(s, { amount: price, kind: 'sale', who: place, why_ru: name }, notes);
     s.pending = [...(s.pending || []), `${userName} sold ${name} for ${price} ${s.currency} (already counted)`];
@@ -821,6 +856,7 @@ export function addItem(s, raw, notes = []) {
     if (!name) return;
     const qty = clamp(Math.round(Number(it.qty) || 1), 1, 99);
     const key = Object.keys(s.gear).find(k => k.toLowerCase() === name.toLowerCase()) || name;
+    if (Object.hasOwn(Object.prototype, key)) return;
     const g = s.gear[key] ?? { skill: '', bonus: 0, consumable: false, qty: 0, desc: '', effect: '', value: 0 };
     if (SKILLS[it.skill]) g.skill = it.skill;
     if (Number(it.bonus) > 0) g.bonus = clamp(Math.round(Number(it.bonus)), 0, 2);
@@ -836,14 +872,14 @@ export function addItem(s, raw, notes = []) {
 }
 
 export function useItem(s, name, n = 1, notes = []) {
-    const key = Object.keys(s.gear || {}).find(k => k.toLowerCase() === String(name).toLowerCase())
-        ?? Object.keys(s.gear || {}).find(k => k.toLowerCase().includes(String(name).toLowerCase()));
+    if (!String(name ?? '').trim() || !Number.isInteger(n) || n < 1) return false;
+    const key = Object.keys(s.gear || {}).find(k => k.toLowerCase() === String(name).trim().toLowerCase());
     const i = s.items.findIndex(x => x.toLowerCase() === String(key || name).toLowerCase());
     if (!key && i < 0) return false;
     const g = key ? s.gear[key] : null;
-    if (g && g.consumable && g.qty > n) { g.qty -= n; notes.push({ kind: 'item', name: key, delta: -n }); return true; }
+    if (g && g.qty > n) { g.qty -= n; notes.push({ kind: 'item', name: key, delta: -n }); return true; }
     if (key) delete s.gear[key];
-    if (i >= 0) { notes.push({ kind: 'item', name: s.items[i], delta: -1 }); s.items.splice(i, 1); }
+    if (i >= 0) { notes.push({ kind: 'item', name: s.items[i], delta: -(g?.qty || 1) }); s.items.splice(i, 1); }
     return true;
 }
 
@@ -854,7 +890,7 @@ export function itemsLine(state) {
         if (!g) return name;
         const bits = [];
         if (g.skill && g.bonus) bits.push(`+${g.bonus} ${SKILLS[g.skill].en.toLowerCase()}`);
-        return `${name}${g.consumable && g.qty > 1 ? ` ×${g.qty}` : ''}${bits.length ? ` (${bits.join(', ')})` : ''}`;
+        return `${name}${g.qty > 1 ? ` ×${g.qty}` : ''}${bits.length ? ` (${bits.join(', ')})` : ''}`;
     }).join(', ');
 }
 export const hasCondoms = (state) => Object.entries(state.gear || {}).some(([k, g]) => CONDOM.test(k) && g.qty > 0);
@@ -1088,7 +1124,7 @@ export function resolveCheck(state, check, opts = {}) {
     const npc = check.intimacy_push ? findNpcIn(s, check.target) : null;
     if (npc) {
         ensureNpc(npc);
-        const steps = { crit: 2, success: 1, near: 1 }[outcome] || 0;
+        const steps = readinessBonus(outcome);
         if (steps) {
             npc.boost = { scene: s.scene, steps };
             notes.push({ kind: 'push_ok', name: npc.name });
@@ -1260,17 +1296,19 @@ export function parseTrackerLine(text) {
  * Applies the extractor's report of what happened in the narrator's reply.
  * Everything is clamped: the model reports, the engine decides how much it counts.
  */
-export function applyReport(state, report, { trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true } = {}) {
+export function applyReport(state, report, { trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true, random = Math.random } = {}) {
     const s = ensureState(clone(state));
     const notes = [];
     const events = [];
+    if (!advanceStatuses) return { state: s, notes, events };
     s.turn += 1;
+    if (!report || !s.eroge) delete s.exposure;
     sweepClocks(s);
     const previousConditions = new Map();
     const participants = s.enc?.participants ?? [];
     const holders = [s, ...participants, ...Object.values(s.npcs).filter(npc => !participants.some(p => resolveNpc(s, p.name) === npc))];
     for (const holder of holders) previousConditions.set(holder, new Set(ST.listOf(holder).map(condition => condition.id)));
-    if (advanceStatuses) {
+    {
         s.storySteps += 1;
         s.expiredStatuses = [];
         for (const holder of holders) {
@@ -1313,10 +1351,11 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     else if (report?.weather) s.weather = report.weather;
 
     s.pending = [];
+    delete s.inventoryActions;
     // Honor an explicit response to the offer before expiring it on a scene transition.
     const decision = report?.side_quest_decision;
     const currentOffer = s.offers.find(o => o.status === 'offered' && o.id === decision?.id);
-    if (advanceStatuses && currentOffer && questQuote(playerText, decision.evidence, 1)) {
+    if (currentOffer && questQuote(playerText, decision.evidence, 1)) {
         // The helper must link the exact player clause to this offer; vague interest is not consent.
         const evidence = questWords(decision.evidence);
         const refuses = /(?:^| )(?:нет|не|отказываюсь|откажусь|нет уж|no|not|don t|decline|refuse|won t)(?: |$)/u.test(evidence);
@@ -1438,30 +1477,10 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
         if ((acts.includes('sex') || acts.includes('anal')) && n.protection && !npc.sess.prot) {
             npc.sess.prot = true;
             if (n.protection === 'none') npc.unprotected += 1; else npc.protected += 1;
-            if (n.protection === 'condom' && !(report.items_used || []).some(x => CONDOM.test(typeof x === 'string' ? x : x?.name_ru || ''))) {
+            if (n.protection === 'condom' && !(Array.isArray(report.items_used) ? report.items_used : []).some(x => CONDOM.test(typeof x === 'string' ? x : x?.name_ru || ''))) {
                 const k = Object.keys(s.gear).find(x => CONDOM.test(x) && s.gear[x].qty > 0);
                 if (k) useItem(s, k, 1, notes);
             }
-        }
-        // witnesses: everyone else in the room now knows how far it went with this character
-        if (acts.length) {
-            const st = Math.max(...acts.map(a => ACTS.find(x => x.id === a).stage));
-            for (const other of report.npcs || []) {
-                const on = resolveNpc(s, other?.name);
-                const ok = on ? keyOf(s, on) : '';
-                if (!ok || ok === key || other.present === false || !s.npcs[ok]) continue;
-                ensureNpc(s.npcs[ok]);
-                if ((s.npcs[ok].knows[key] || 0) < st) { s.npcs[ok].knows[key] = st; notes.push({ kind: 'knows', name: s.npcs[ok].name, about: npc.name }); }
-                if (jealousNow(s.npcs[ok], s, npc.name, 'saw')) notes.push({ kind: 'jealous', name: s.npcs[ok].name, about: npc.name });
-            }
-        }
-        for (const about of (Array.isArray(n.learned_about) ? n.learned_about : []).slice(0, 3)) {
-            const target = resolveNpc(s, about);
-            if (!target || target === npc) continue;
-            ensureNpc(target);
-            const st = Math.max(1, target.stage || 1);
-            const tk = keyOf(s, target);
-            if ((npc.knows[tk] || 0) < st) { npc.knows[tk] = st; notes.push({ kind: 'knows', name: npc.name, about: target.name }); if (jealousNow(npc, s, target.name, 'learned')) notes.push({ kind: 'jealous', name: npc.name, about: target.name }); }
         }
         const deed = typeof n.deed_ru === 'string' ? n.deed_ru.trim().slice(0, 180) : '';
         if (deed && !(npc.deeds || []).includes(deed)) {
@@ -1527,7 +1546,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
         const participant = participants.find(entry => resolveNpc(s, entry.name) === npc);
         const lastRound = s.enc?.lastRound;
         const refused = lastRound?.turn === s.turn - 1 && lastRound?.refused;
-        if (advanceStatuses && s.eroge && !refused && !trainedNpcs.has(key)
+        if (s.eroge && !refused && !trainedNpcs.has(key)
             && ![s, npc, participant].some(sensitivityRestricted)) {
             trainedNpcs.add(key);
             observeSensitivity(npc, n.sensitivity_touched, reply);
@@ -1554,17 +1573,29 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
 
     // money & items
     // every movement needs a kind and a reason; purchases the shop already charged are skipped
-    const countedPrices = (state.pending || []).map(x => /(?:bought|sold) .* for (\d+) /.exec(x)?.[1]).filter(Boolean).map(Number);
+    const actions = state.inventoryActions || [];
+    const countedPrices = actions.length ? actions.filter(x => x.price) : (state.pending || []).flatMap(line => {
+        const match = /(bought|sold) .* for (\d+) /.exec(line);
+        return match ? [{ kind: match[1] === 'bought' ? 'purchase' : 'sale', price: Number(match[2]) }] : [];
+    });
     const moneyOps = (Array.isArray(report.money_ops) ? report.money_ops : []).slice(0, 3);
     for (const op of moneyOps) {
-        const i = countedPrices.indexOf(Math.abs(Math.round(Number(op?.amount) || 0)));
+        const i = countedPrices.findIndex(x => x.kind === op?.kind && x.price === Math.abs(Math.round(Number(op.amount) || 0)));
         if (i >= 0 && ['purchase', 'sale'].includes(op?.kind)) { countedPrices.splice(i, 1); continue; }
         if (op?.kind === 'reward') continue; // settled below, once we know whether a quest paid out
         moneyOp(s, op, notes);
     }
-    for (const it of (report.items_gained || []).slice(0, 4)) addItem(s, it, notes);
-    for (const it of (report.items_lost || []).slice(0, 4)) useItem(s, typeof it === 'string' ? it : it?.name_ru || it?.name || '', 99, notes);
-    for (const it of (report.items_used || []).slice(0, 4)) useItem(s, typeof it === 'string' ? it : it?.name_ru || it?.name || '', Math.max(1, Math.round(Number(it?.qty) || 1)), notes);
+    const inventoryRows = rows => Array.isArray(rows) ? rows.slice(0, 4) : [];
+    const itemName = it => String(typeof it === 'string' ? it : it?.name_ru || it?.name || '').trim();
+    const recorded = (it, gain) => actions.some(x => (x.kind === 'purchase') === gain
+        && x.name.trim().toLowerCase() === itemName(it).toLowerCase());
+    for (const it of inventoryRows(report.items_gained)) if (!recorded(it, true)) addItem(s, it, notes);
+    for (const it of inventoryRows(report.items_lost)) if (!recorded(it, false)) useItem(s, itemName(it), 99, notes);
+    for (const it of inventoryRows(report.items_used)) {
+        if (recorded(it, false)) continue;
+        const key = Object.keys(s.gear).find(k => k.toLowerCase() === itemName(it).toLowerCase());
+        if (key && s.gear[key].consumable) useItem(s, key, Math.max(1, Math.round(Number(it?.qty) || 1)), notes);
+    }
 
     // goals
     let questPaid = false;
@@ -1611,7 +1642,7 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
     }
 
     recordStoryMemory(s, report, { playerText, reply });
-    if (advanceStatuses) {
+    {
         const plainReply = String(reply).replace(/<!--[^]*?-->|<[^>]*>/gu, '').replace(/\s+/gu, ' ');
         for (const change of (Array.isArray(report.statuses) ? report.statuses : []).slice(0, 8)) {
             const custom = ST.customStatus(change);
@@ -1642,6 +1673,47 @@ export function applyReport(state, report, { trackerLine = null, colors = null, 
         }
     }
     syncParticipants();
+    // Resolve only after all NPCs exist. A witness learns the observed act, never the partner's history.
+    const findPresent = name => Object.values(s.npcs).find(n => n.present && n.seen === s.turn && n.name === name);
+    const affected = (npc, id) => {
+        const actor = participants.find(p => resolveNpc(s, p.name) === npc) || npc;
+        return ST.has(npc, id) || ST.has(actor, id) || previousConditions.get(actor)?.has(id);
+    };
+    const aware = name => {
+        const npc = findPresent(name);
+        return npc && !affected(npc, 'asleep') && !affected(npc, 'ability:dream') ? npc : null;
+    };
+    for (const row of Array.isArray(report.npcs) ? report.npcs.slice(0, 6) : []) {
+        const npc = aware(row?.name);
+        if (!npc) continue;
+        for (const fact of (Array.isArray(row.learned_about) ? row.learned_about : []).slice(0, 3)) {
+            if (!evidenced(reply, fact?.quote) || !['saw', 'heard'].includes(fact.how)) continue;
+            const target = Object.values(s.npcs).find(t => t.name === fact.name);
+            if (!target || target === npc || (fact.how === 'saw' && (!findPresent(target.name) || affected(npc, 'blinded')))) continue;
+            const st = STAGE_IDS.indexOf(fact.stage);
+            const tk = keyOf(s, target);
+            if (st < 1 || st > target.stage || (npc.knows[tk] || 0) >= st) continue;
+            npc.knows[tk] = st;
+            notes.push({ kind: 'knows', name: npc.name, about: target.name });
+            if (jealousNow(npc, s, target.name, fact.how)) {
+                if (s.eroge) {
+                    const m = npc.tension ??= {};
+                    m.jealousy = Math.min(100, (m.jealousy || 0) + 25);
+                }
+                notes.push({ kind: 'jealous', name: npc.name, about: target.name });
+            }
+        }
+    }
+    if (s.eroge) {
+        const expected = () => {
+            if (!s.location) return false;
+            const soon = advanceTime(s.time, 15);
+            const here = act => act?.where_ru?.trim().toLowerCase() === s.location.trim().toLowerCase();
+            return Object.values(s.npcs).some(n => !n.present && !here(activityAt(n, s.time)) && here(activityAt(n, soon)));
+        };
+        updateDrama(s, report, reply, playerText, aware, notes, random, expected);
+    }
+
     advanceNpcPlans(s);
     levelUp(s, notes);
     return { state: s, notes, events };
@@ -1663,7 +1735,9 @@ const band = (v, steps) => { let out = steps[0][1]; for (const [min, txt] of ste
 /** Options readiness() needs from the game state. */
 export const readyOpts = (state) => ({ pace: state.pace || 'medium', scene: state.scene || 0, passion: (state.skills?.passion ?? 1) + (hasPerk(state, 'seducer') ? 3 : 0) });
 
-/** The intimacy line: how far they've gone, how far they'll go now, what holds them back. */
+function readinessBonus(outcome) { return outcome === 'crit' ? 2 : ['success', 'near'].includes(outcome) ? 1 : 0; }
+
+/** Current relationship progress and readiness for the narrator. */
 export function intimacyLine(n0, state, userName = '{{user}}') {
     const n = ensureNpc(JSON.parse(JSON.stringify(n0)));
     const r = readiness(n, readyOpts(state));
@@ -1671,13 +1745,14 @@ export function intimacyLine(n0, state, userName = '{{user}}') {
     const sub = (t) => t.replaceAll('{{user}}', userName);
     const parts = [`intimacy so far: ${r.reached ? STAGES[r.reached].en : 'nothing'}`];
     if (r.next == null) {
-        parts.push('ready for anything with ' + userName);
+        parts.push('relationship progression complete');
     } else {
         parts.push(`ready right now for up to: ${STAGES[r.ready].en}`);
         const why = r.sceneLimited
-            ? 'it is too soon, too fast for one evening; they want to savour this step first'
+            ? 'pace of this scene'
             : r.missing.map(m => sub(REQ_EN[m.key])).join(', ') || 'more time';
-        parts.push(`NOT YET: ${STAGES[r.next].en}. If ${userName} goes further than this, ${n.name} slows ${userName} down in their own way (teasing, flustered, playful "not so fast", a promise of later, or firm), keeps what is allowed going warmly, and does not cross the line this reply. What would change it: ${why}`);
+        const pace = P.render('scene_pacing', { user: userName, char: n.name, next: STAGES[r.next].en, why });
+        if (pace) parts.push(pace);
     }
     return parts.join('; ');
 }
@@ -1734,7 +1809,10 @@ export function npcLine(n0, userName = '{{user}}', state = null, turn = {}) {
     if (state) {
         const il = intimacyLine(n, state, userName); if (il) parts.push(il);
         const r = readiness(n, readyOpts(state));
-        if (n.lust >= 60 && r.ready >= 5 && !ST.speechRule(n)) parts.push(`may make the first move herself when it fits: propose it outright, or — if it is in her nature (dominant, predatory, a succubus, starved or desperate with need) — simply take ${userName} without asking, within her ladder`);
+        if (n.lust >= 60 && r.ready >= 5 && !ST.speechRule(n) && !ST.blockOf(n)) {
+            const initiative = P.render('scene_initiative', { user: userName, char: n.name });
+            if (initiative) parts.push(initiative);
+        }
     }
     if (n.likes.length) parts.push(`known turn-ons: ${n.likes.join(', ')}`);
     if (n.spots.length) parts.push(`weak spots (strong reaction when touched): ${n.spots.join(', ')}`);
@@ -1749,8 +1827,8 @@ export function npcLine(n0, userName = '{{user}}', state = null, turn = {}) {
         if (plan) parts.push(`private continuity for this NPC: ${plan}. Let it guide choices when relevant and reveal only what the player can observe or learn`);
         const act = n.plan?.dueAt && !n.plan.completedAt ? null : activityAt(n, state.time);
         if (act) parts.push(`by their routine they should be ${act.doing_en || act.doing_ru}${act.where_ru ? ` (${act.where_ru})` : ''} now${act.busy ? ' — busy, with obligations' : ''}`);
-        const known = Object.entries(n.knows || {}).filter(([k, st]) => st >= 2 && state.npcs?.[k]).map(([k, st]) => `${state.npcs[k].name} (${STAGES[st].en})`);
-        if (known.length && (n.attraction >= 30 || n.affection >= 30 || n.stage >= 2)) parts.push(`KNOWS ${userName} has been intimate with ${known.join(', ')}: reacts in character — jealous, hurt, possessive, competitive, curious or fine with it, depending on who they are and what they feel for ${userName}`);
+        const known = Object.entries(n.knows || {}).filter(([k, st]) => st >= 1 && state.npcs?.[k]).map(([k, st]) => `${state.npcs[k].name} (${STAGES[st].en})`);
+        if (known.length && (n.attraction >= 30 || n.affection >= 30 || n.stage >= 2)) parts.push(`KNOWS only this about ${userName} with ${known.join(', ')}: reacts in character — jealous, hurt, possessive, competitive, curious or fine with it, depending on who they are and what they feel for ${userName}`);
         if (isJealous(n, state)) parts.push(`JEALOUS right now: ${n.jealous.how === 'saw' ? 'saw' : 'found out about'} ${userName} with ${n.jealous.of} ${Math.max(0, state.turn - n.jealous.turn)} replies ago — it colours this scene: a sharp remark, coldness, a test, a scene, possessiveness or a hurt silence, the way this character would; not forgotten in one line`);
         if (n.feel?.en && state.turn - n.feel.turn <= 6) parts.push(`mood: ${n.feel.en}`);
         if (n.stage >= 1 && n.other?.last) parts.push(`has also been intimate with others in this story (${n.other.partners.slice(-3).join(', ') || n.other.last.who}; last: ${n.other.last.act} with ${n.other.last.who}): part of who they are now — they may hide it from ${userName}, confess it, or flaunt it, by their nature and how they feel about ${userName}`);
@@ -1786,7 +1864,7 @@ export function narratorBlock(state0, {
     lines.push(`STATE: ${parts.join(' · ')}`);
     if (goals.length) lines.push(`${userName}'s goals: ${goals.join('; ')}`);
     const inv = itemsLine(state);
-    lines.push(`${userName} carries: ${inv || 'nothing of note'}${hasCondoms(state) ? '' : ' (no condoms)'}`);
+    lines.push(`${userName} carries: ${inv || 'nothing of note'}`);
     const moneyRule = P.render('narrator_money', { user: userName, money: state.money, currency: state.currency, scale: state.econ ? ` (a simple meal costs about ${state.econ.meal}, a day of ordinary work pays about ${state.econ.day})` : '' }).trim();
     if (moneyRule) lines.push(moneyRule);
     const localConsequences = localPlanConsequences(state);
@@ -1799,7 +1877,7 @@ export function narratorBlock(state0, {
     if (declined.length) lines.push(`Closed optional opportunities (negative constraints only; do not bring back, paraphrase or reference as an obligation): ${JSON.stringify(declined.map(o => ({ title: o.title, giver: o.giver, premise: o.hook_en })))}.`);
     const traits = traitsBlock(state, userName);
     if (traits) lines.push(traits);
-    if (state.eroge) lines.push(erogeDirection(userName));
+    if (state.eroge) lines.push(erogeDirection(userName), dramaPrompt(state));
     if (state.secrets?.length) lines.push('Character knowledge is individual. Concealed details stay unknown unless a character directly witnesses the evidence or learns them through a genuine disclosure. Arrival, familiarity, narration and the user’s unspoken thoughts do not grant knowledge.');
     const present = Object.entries(state.npcs).filter(([, npc]) => npc.present);
     if (present.length) {
@@ -1818,10 +1896,8 @@ export function narratorBlock(state0, {
         lines.push(`OUTCOME of ${userName}'s attempt to ${record.action_en || 'act'} (${record.position}): ${o.en} — ${consequence.charAt(0).toUpperCase()}${consequence.slice(1)}${/[.!?]$/.test(consequence) ? '' : '.'}`);
         lines.push(`The OUTCOME only decides how well ${userName}'s action goes. What ${userName} is doing, and why, is exactly what ${userName} wrote; if the summary above reads the action differently, follow ${userName}'s own words.`);
         if (record.outcome === 'near') lines.push('Show the achieved result in the scene before the complication. Keep the result even if the complication limits its duration or creates a new obstacle. If the proposed complication negates the result entirely, use a different plausible complication. A successful device activation cannot be narrated as a device that never activated.');
-        lines.push('Resolve only this action. An earlier or later action, any words the player has not supplied, and any further interaction require their own fictional basis. An effect that limits a character’s ability to act does not establish their consent to anything.');
-        if (record.intimacy_push) lines.push(['crit', 'success', 'near'].includes(record.outcome)
-            ? `${record.target} gives in to ${userName}'s push this time: they let it go one step further than they meant to.`
-            : `${record.target} does not give in: they stop ${userName} and cool off a little (in character, not cruel).`);
+        lines.push(P.render('scene_action', { user: userName }));
+        if (record.intimacy_push) lines.push(`Readiness bonus for ${record.target} from this roll: +${readinessBonus(record.outcome)} for this scene (already accounted for).`);
         const harmNote = record.notes.find(n => n.kind === 'harm');
         if (harmNote) lines.push(`${userName} is hurt by this (${HARM[harmNote.to].ru === 'Тяжело ранен' ? 'seriously' : 'noticeably'}).`);
     }
@@ -1840,7 +1916,7 @@ export function narratorBlock(state0, {
     const extra = P.render('narrator_extra', { user: userName }).trim();
     if (extra) lines.push(extra);
     lines.push(P.render('narrator_output'));
-    return lines.join('\n');
+    return lines.filter(Boolean).join('\n');
 }
 
 export function roleplaySpeechBlock(state) {
@@ -1939,7 +2015,10 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
         canOfferQuest(state) ? 'Optional field side_quest_cue: copy one exact visible clause from the latest narrator reply (4+ words, at most 280 characters) showing an optional, concrete opportunity that already exists here and is still actionable now. Use null if no strong candidate or if the player is in danger, committed to the main plot, or already accepted/refused it. Do not invent a cue.' : '',
         offers.length ? `Optional field side_quest_decision: { "id": "...", "action": "accept" or "decline", "evidence": "one exact clause from the player message" }. Only report a clear and explicit decision by the player about a listed offer. Never infer it from the narrator, silence, an unrelated refusal, uncertainty, or negotiating. Pending offers: ${JSON.stringify(offers.map(o => ({ id: o.id, title: o.title, premise: o.hook_en })))}` : '',
     ].filter(Boolean).join('\n');
-    return [prompt, P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');
+    return [prompt, P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
+        active: JSON.stringify(Object.values(state.npcs).filter(n => n.route && n.present).slice(0, 6)
+            .map(n => [n.name, n.route.id, n.route.phase, n.route.choice])),
+    }), P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');
 }
 
 export function parseJsonLine(text) {

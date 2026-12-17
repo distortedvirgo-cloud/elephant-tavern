@@ -1,5 +1,5 @@
 import { render as renderPrompt } from '../game/prompts.js';
-import { matchesCandidate, verifyCandidate } from './access.js';
+import { heldByOther, isOoc, matchesCandidate, verifyCandidate } from './access.js';
 import { ctx, MODULE, callHelper, hasHelper, personaText } from '../stage/helper.js';
 
 export const ARTIFACT_UPDATED = 'elephant-artifact-updated';
@@ -43,6 +43,11 @@ let capturedLore;
 let worldScan;
 let updateAttempt;
 const freshChats = new WeakSet();
+
+function inventory() {
+    if (!globalThis.ElephantGame?.isActive?.()) return [];
+    return (globalThis.ElephantGame.currentState().items || []).filter(name => typeof name === 'string' && name.trim());
+}
 
 function context() {
     const c = ctx();
@@ -104,7 +109,9 @@ function activeSnapshot(trail) {
         const swipe = message.swipe_info?.[message.swipe_id ?? 0];
         const snapshot = (swipe?.extra ?? message.extra)?.[KEY];
         if (snapshot?.anchor === point.key && snapshot.artifact?.pages?.length) {
-            return { ...snapshot, assistantCount: point.assistantCount };
+            const item = snapshot.artifact;
+            const missing = item.inventoryKey && globalThis.ElephantGame?.isActive?.() && !inventory().includes(item.inventoryKey);
+            return { ...snapshot, artifact: missing ? { ...item, available: false } : item, assistantCount: point.assistantCount };
         }
     }
     return null;
@@ -119,19 +126,28 @@ function stateOf({ target, trail, saved }) {
     const anchor = trail.at(-1)?.key;
     const pending = entry => entry && trail.some(point => point.key === entry.anchor)
         && (entry.replacementFor ?? null) === (snapshot?.artifact.id ?? null);
-    const proposal = pending(saved.proposal) && saved.proposal.anchor === anchor && saved.proposal.verifiedAccess ? saved.proposal.artifact : null;
-    const noItem = saved.checkedEmpty === anchor && Boolean(anchor);
+    const proof = saved.proposal?.verifiedAccess;
+    const proposal = pending(saved.proposal) && saved.proposal.anchor === anchor && proof
+        && (!proof.inventory || inventory().includes(proof.quote)) ? saved.proposal.artifact : null;
+    const last = trail.at(-1);
+    const opening = last?.assistantCount === 1 && !trail.some(p => p.message.is_user);
+    const checked = saved.checkedEmpty && trail.find(p => p.key === saved.checkedEmpty);
+    const changedBag = checked && saved.checkedBag !== JSON.stringify(inventory());
+    const noItem = checked && checked === last && !changedBag;
+    const retryDue = !checked || changedBag || last.assistantCount - checked.assistantCount >= 3;
+    const inStory = last && assistant(last.message) && !isOoc(last.message.mes)
+        && !isOoc(trail.findLast(p => p.message.is_user)?.message.mes);
     const deferred = saved.deferred && trail.some(point => point.key === saved.deferred);
     const active = snapshot ? { ...snapshot.artifact, pageId: selection(snapshot.artifact, saved.pages?.[snapshot.artifact.id]) } : null;
     const helper = Boolean(target && connected() && helperAvailable(target.c));
     return {
-        active, proposal, canRevert: Boolean(proposal && pending(saved.previousProposal) && saved.previousProposal.anchor === anchor && saved.previousProposal.verifiedAccess),
+        active, proposal, proof: proposal ? saved.proposal.verifiedAccess : null, canRevert: Boolean(proposal && pending(saved.previousProposal) && saved.previousProposal.anchor === anchor && saved.previousProposal.verifiedAccess),
         status: operation && operation.mode !== 'update' ? 'generating'
             : error ? 'error' : noItem && !active ? 'unavailable' : deferred ? 'deferred' : proposal ? 'proposed' : active ? 'active' : 'idle',
         error,
         canAccept: !storyGenerating && !operation,
         helperAvailable: helper,
-        autoEligible: Boolean(target && freshChats.has(target.metadata) && anchor && trail.at(-1).assistantCount
+        autoEligible: Boolean(target && (freshChats.has(target.metadata) || opening || checked) && inStory && retryDue
             && helper && !storyGenerating && !operation && !active && !proposal && !deferred && !noItem && !error),
     };
 }
@@ -318,21 +334,59 @@ async function save(target) {
 }
 
 function accessEvidence(trail) {
-    const lines = trail.flatMap((point, message) => visible(point.message) ? [{
-        message,
-        role: point.message.is_user ? 'player' : 'character',
-        text: plain(point.message.mes, 6000),
-    }] : []);
-    return [...new Map([...lines.slice(0, 1), ...lines.slice(-12)].map(line => [line.message, line])).values()];
+    const lines = [];
+    let aside = false;
+    for (const [message, point] of trail.entries()) {
+        const m = point.message;
+        if (!visible(m)) continue;
+        const text = plain(m.mes, 9000);
+        if (m.is_user) aside = isOoc(text) || isOoc(m.extra?.display_text);
+        if (aside || !text || isOoc(text)) continue;
+        lines.push({ message, role: m.is_user ? 'player' : 'character', speaker: m.name, text });
+    }
+    const recent = [...new Set([...lines.slice(0, 1), ...lines.slice(-12)])];
+    return recent.concat(inventory().slice(-40).map((text, i) => ({ message: trail.length + i, role: 'inventory', text })));
+}
+
+async function findAccessible(job, trail, instruction, existing) {
+    const { target } = job;
+    const evidence = accessEvidence(trail);
+    if (!evidence.length) return null;
+    const context = { player: target.c.name1, characters: storyCards(target.c).map(x => x.name), evidence };
+    const ask = async (key, payload, tokens) => {
+        const system = renderPrompt(key, { format: renderPrompt(key + '_format') });
+        const answer = await deadline(callHelper(settings(target.c), system, JSON.stringify({ ...context, ...payload }),
+            tokens, { json: true, requireComplete: true }));
+        if (!stillCurrent(job)) throw new Error('stale-artifact');
+        return parseReply(answer);
+    };
+    const result = await ask('artifact_access', { instruction, previousItem: existing?.title }, 1100);
+    if (result?.candidate === null && !result.alternative) return null;
+    const candidates = [result?.candidate, result?.alternative].map(candidate => verifyCandidate({ candidate }, evidence)).filter(Boolean);
+    if (!candidates.length) throw new Error('invalid-item-evidence');
+    for (const candidate of candidates) {
+        if (heldByOther(candidate, evidence, context.player, context.characters)) continue;
+        const audit = await ask('artifact_verify', { candidate }, 600);
+        if (typeof audit?.accessible !== 'boolean' || (audit.accessible && !audit.holder)) throw new Error('invalid-item-audit');
+        if (audit.accessible && audit.holder === 'player') {
+            if (evidence.find(x => x.message === candidate.message)?.role === 'inventory') {
+                candidate.quote = evidence.find(x => x.message === candidate.message).text;
+                if (!inventory().includes(candidate.quote)) continue;
+                candidate.inventory = true;
+            }
+            return candidate;
+        }
+    }
+    return null;
 }
 
 async function markUnavailable(data, point, mode) {
     const { target } = data;
-    if (mode === 'replace') {
+    if (mode === 'replace' || stateOf(data).proposal) {
         error = 'В сцене нет подтверждения, что этот предмет доступен игроку.';
     } else {
         const { proposal, previousProposal, ...rest } = target.metadata[KEY] ?? {};
-        target.metadata[KEY] = { ...rest, checkedEmpty: point.key };
+        target.metadata[KEY] = { ...rest, checkedEmpty: point.key, checkedBag: operation.bag };
         await save(target);
     }
     return false;
@@ -351,42 +405,33 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
         return false;
     }
 
-    const job = { target, anchor: point.key, mode };
+    const job = { target, anchor: point.key, mode, bag: JSON.stringify(inventory()) };
     operation = job;
     error = '';
     publish();
     try {
         let verifiedAccess;
         if (mode !== 'update') {
-            const evidence = accessEvidence(trail);
-            const access = await deadline(callHelper(settings(target.c), renderPrompt('artifact_access', { format: renderPrompt('artifact_access_format') }), JSON.stringify({
-                player: target.c.name1, instruction, previousItem: existing?.title, evidence,
-            }), 650, { json: true, requireComplete: true }));
+            verifiedAccess = await findAccessible(job, trail, instruction, existing);
             if (!stillCurrent(job)) return false;
-            verifiedAccess = verifyCandidate(parseReply(access), evidence);
             if (!verifiedAccess) return await markUnavailable(data, point, mode);
-            const confirmation = await deadline(callHelper(settings(target.c), VERIFY_renderPrompt('artifact_access', { format: renderPrompt('artifact_access_format') }), JSON.stringify({
-                player: target.c.name1, candidate: verifiedAccess, evidence,
-            }), 380, { json: true, requireComplete: true }));
-            if (!stillCurrent(job)) return false;
-            if (parseReply(confirmation)?.accessible !== true) return await markUnavailable(data, point, mode);
         }
         const system = target.c.extensionSettings?.elephant_ooc?.artifactPrompt ?? defaultArtifactPrompt;
         const accessConstraint = verifiedAccess
             ? '\nAccess has already been checked. Use verifiedAccess.name verbatim as the title and design that object only. If that is impossible, return {"noItem":true}.'
             : '';
         const raw = await deadline(callHelper(settings(target.c), system + accessConstraint,
-            promptData(data, mode, instruction, existing, newTrail, replacementFor, verifiedAccess), 3900, { json: true, requireComplete: true }));
+            promptData(data, mode, instruction, existing, newTrail, replacementFor, verifiedAccess), 5200, { json: true, requireComplete: true }));
         if (!stillCurrent(job)) return false;
         const result = parseReply(raw);
         if (mode === 'update' && result?.unchanged === true) return false;
-        if (verifiedAccess && (result?.noItem === true || !matchesCandidate(result?.title, verifiedAccess))) {
-            return await markUnavailable(data, point, mode);
-        }
+        if (verifiedAccess && result?.noItem === true) return await markUnavailable(data, point, mode);
+        if (verifiedAccess && !matchesCandidate(result?.title, verifiedAccess)) throw new Error('wrong-item-title');
         const artifact = normalizeArtifact(result, mode === 'update' ? existing.id : id());
         if (mode === 'update') {
             artifact.title = existing.title;
             artifact.access = existing.access;
+            if (existing.inventoryKey) artifact.inventoryKey = existing.inventoryKey;
             artifact.utility ||= existing.utility || '';
             if (!artifact.references.length) artifact.references = existing.references || [];
             if (existing.replaces) artifact.replaces = existing.replaces;
@@ -397,6 +442,7 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
             reconcileArtifact();
         } else {
             artifact.access = verifiedAccess.access;
+            if (verifiedAccess.inventory) artifact.inventoryKey = verifiedAccess.quote;
             if (!artifact.available) {
                 error = 'Этот предмет сейчас недоступен. Попробуйте другой вариант.';
                 return false;
@@ -417,7 +463,13 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
         return true;
     } catch (cause) {
         if (stillCurrent(job) && mode !== 'update') {
-            error = connected() ? 'Не удалось создать предмет. Можно попробовать ещё раз.' : 'Нет сети. Создание предмета отложено.';
+            const issue = {
+                'invalid-item-evidence': 'Не удалось сверить цитату с чатом. Уточните предмет или повторите проверку.',
+                'invalid-item-audit': 'Служебная модель не подтвердила владельца. Повторите проверку.',
+                'wrong-item-title': 'При создании экрана модель подменила предмет. Попробуйте ещё раз.',
+                'helper-response-truncated': 'Модель не закончила ответ. Повторите проверку.',
+            }[cause.message];
+            error = connected() ? issue || 'Не удалось создать предмет. Можно попробовать ещё раз.' : 'Нет сети. Создание предмета отложено.';
             console.warn('[Elephant Artifact] helper request failed', cause);
         }
         return false;
@@ -425,6 +477,9 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
         if (operation === job) {
             operation = null;
             reconcileArtifact();
+            if (mode === 'proposal' && sameChat(target, context()) && job.bag !== JSON.stringify(inventory())) {
+                window.dispatchEvent(new Event('elephant-inventory-changed'));
+            }
         }
     }
 }
@@ -505,6 +560,7 @@ function updateFromDialogue() {
     const { trail } = data;
     const point = trail.at(-1);
     const snapshot = activeSnapshot(trail);
+    if (isOoc(point?.message.mes) || isOoc(trail.findLast(p => p.message.is_user)?.message.mes)) return;
     if (!snapshot || !assistant(point?.message) || !connected() || !helperAvailable(data.target.c)) return;
     if (operation || storyGenerating) return;
     const lastChecked = trail.findIndex(entry => entry.key === updateAttempt);
@@ -574,6 +630,7 @@ export function initArtifactStore() {
         updateFromDialogue();
     });
     on('GENERATION_STOPPED', end);
+    window.addEventListener('elephant-inventory-changed', reconcileArtifact);
     window.addEventListener('online', reconcileArtifact);
     window.addEventListener('offline', reconcileArtifact);
     reconcileArtifact();

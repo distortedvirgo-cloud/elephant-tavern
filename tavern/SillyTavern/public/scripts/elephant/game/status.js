@@ -1,3 +1,4 @@
+import { render as renderPrompt } from './prompts.js';
 /*
  * Elephant Game — conditions (statuses): stunned, bound, poisoned, hypnotised…
  *
@@ -56,9 +57,9 @@ export function customStatus(change) {
 }
 
 const abilityStatuses = Object.freeze({
-    hypnosis: { noun: 'Гипноз', icon: '🌀', block: 'attack', left: 4, can: 'follow only the fixed command below, without changing loyalty or consent. The command is already imposed; do not make a new resistance check' },
+    hypnosis: { noun: 'Гипноз', icon: '🌀', block: 'attack', left: 4, get can() { return renderPrompt('ability_hypnosis'); } },
     paralysis: { noun: 'Паралич', icon: '🧊', block: 'act', left: 3, open: true, can: 'perceive, but cannot move, speak, act or defend physically' },
-    shift: { noun: 'Сдвиг сознания', icon: '🌫️', left: 5, can: 'act independently with altered perception, without changing loyalties or consent' },
+    shift: { noun: 'Сдвиг сознания', icon: '🌫️', left: 5, get can() { return renderPrompt('ability_shift'); } },
     phantom: { noun: 'Фантом', icon: '👁️', left: 4, can: 'perceive the private illusion below, which cannot physically interact with anything and nobody else perceives' },
     dream: { noun: 'Навеянный сон', icon: '💤', block: 'act', left: 3, open: true, can: 'sleep and remain silent until the effect expires' },
     dread: { noun: 'Волна ужаса', icon: '😱', block: 'attack', left: 4, can: 'defend, flee, or talk, but cannot attack while afraid' },

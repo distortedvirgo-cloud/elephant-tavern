@@ -374,15 +374,16 @@ button.eg-perk { border-style: dashed; }
 .eg-die.eg-die-drop { opacity: 0.4; }
 
 /* ---------------------------------------------------------------- intimacy ladder & counters */
-.eg-ladder { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; margin: 8px 0 6px; position: relative; }
+.eg-ladder { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 3px; margin: 8px 0 6px; position: relative; }
 .eg-st { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; }
 .eg-st span { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 16px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1); }
-.eg-st small { font-size: 10px; line-height: 1.15; text-align: center; color: rgba(220, 214, 235, 0.55); white-space: nowrap; }
+.eg-st small { max-width:100%; overflow-wrap:anywhere; font-size: 10px; line-height: 1.15; text-align: center; color: rgba(220, 214, 235, 0.55); white-space: normal; }
 .eg-st-done span { background: linear-gradient(135deg, rgba(255, 90, 150, 0.45), rgba(180, 90, 255, 0.35)); border-color: rgba(255, 140, 190, 0.7); box-shadow: 0 0 10px rgba(255, 90, 150, 0.35); }
 .eg-st-done small { color: #ffc2dc; }
 .eg-st-open span { border: 1px dashed rgba(255, 150, 200, 0.75); animation: eg-open 2.2s ease-in-out infinite; }
 .eg-st-open small { color: rgba(255, 200, 225, 0.85); }
-.eg-st-lock { opacity: 0.45; }
+.eg-st-lock small { color:#bdb6cb }
+.eg-st-lock span { opacity:.76 }
 @keyframes eg-open { 50% { box-shadow: 0 0 12px rgba(255, 120, 180, 0.45); } }
 .eg-ladder-hint { font-size: 12.5px; line-height: 1.4; color: rgba(235, 228, 248, 0.8); margin: 4px 0 2px; }
 .eg-bigstats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0 6px; }
@@ -573,7 +574,7 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 .eg2-hint { margin: 8px 0 0; padding: 10px 12px; border-radius: 14px; font-size: 12.5px; color: rgba(235, 230, 248, 0.85); background: color-mix(in srgb, var(--eg-a) 8%, transparent); border: 1px solid color-mix(in srgb, var(--eg-a) 22%, transparent); }
 .eg-skill-row { padding: 9px 0; }
 .eg-skill-row > span:first-child { flex: initial; }
-.eg-skill-row > .eg2-ico + span { flex: 1; min-width: 0; font-weight: 600; }
+.eg-skill-row > .eg2-ico + span, .eg-skill-row > .eg-stat-copy { flex: 1; min-width: 0; font-weight: 600; }
 .eg-skill-hint { display: block; font-weight: 400; font-size: 11.5px; color: rgba(220, 214, 235, 0.5); }
 .eg-dot { width: 9px; height: 9px; margin-left: 3px; }
 .eg-plus { width: 34px; height: 34px; border-radius: 12px; box-shadow: 0 0 14px color-mix(in srgb, var(--eg-a) 45%, transparent); }
@@ -752,7 +753,7 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 #eg-enc[data-kind="combat"] { --enc-ink: #efd09a; background: linear-gradient(145deg, #38302d, #24212a 55%, #1c1b25); border-color: #6a5847; }
 .eg-enc-title b { white-space: normal; line-height: 1.14; font-family: var(--et-interface-font); font-size: 17px; color: var(--enc-ink); }
 .eg-ecards { grid-template-columns: minmax(0, 1fr); max-height: 37dvh; overflow-y: auto; overscroll-behavior: contain; }
-#eg-enc:not(.eg-min) { max-height: 57dvh; overflow-y: auto; }
+#eg-enc:not(.eg-min) { max-height: 60dvh; overflow-y: auto; }
 .eg-ecard {
     --card-ink: var(--enc-ink);
     position: relative;
@@ -884,8 +885,8 @@ body.eg-in-enc #ec-ideas { display: none !important; }
     .eg-check-head, .eg-skill { gap: 7px; }
     .eg-skill-ico { width: 38px; height: 38px; font-size: 22px; }
     .eg-skill b { letter-spacing: .03em; }
-    .eg-enc-head { flex-wrap: wrap; }
-    .eg-enc-title { flex-basis: 65%; }
+    .eg-enc-head { gap: 5px; }
+    .eg-enc-title { flex-basis: 0; gap: 4px; }
     .eg-enc-head .eg-enc-x { margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -997,3 +998,152 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 .eg-ability-controls:empty { display: none; }
 .eg-ability-controls select { max-width: 100%; min-width: 0; }
 .eg-ability-controls .eg-btn { margin: 0; }
+
+/* Keep the action list and its controls on one scrolling surface. */
+#eg-enc .eg-ecards { max-height: none; overflow: visible; gap: 4px; }
+#eg-enc .eg-enc-head [data-act="enc-variant"] { max-width: 32%; overflow-wrap: anywhere; }
+#eg-enc .eg-enc-wait { grid-column: 1 / -1; }
+#eg-enc .eg-enc-wait .eg-focus { display: block; margin: 8px auto; }
+#eg-enc .eg-intent { margin-bottom: 4px; padding: 4px 8px; }
+#eg-enc .eg-ebars { margin: 4px 0; gap: 2px; }
+#eg-enc:not(.eg-expanded-cards) .eg-ecard .eg-erisk { grid-column: 2; }
+#eg-enc .eg-enc-foot { color: #bfb9c9; }
+#eg-enc .eg-enc-title b, #eg-enc .eg-intent { overflow-wrap: anywhere; }
+#eg-enc .eg-enc-title small:empty { display: none; }
+#eg-enc [data-act="enc-wait"] { min-height: 44px; }
+#eg-enc .eg-enc-tools { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; }
+#eg-enc .eg-enc-tools button { padding: 5px 8px; min-height: 42px; }
+#eg-enc .eg-focus small { display: block; margin: 2px 0 0; }
+#eg-enc:not(.eg-expanded-cards) .eg-ecard { min-height: 44px; padding: 4px 8px; column-gap: 6px; }
+#eg-enc:not(.eg-expanded-cards) .eg-ecard small { display: none; }
+#eg-enc:not(.eg-expanded-cards) .eg-ecard .eg-pct,
+#eg-enc:not(.eg-expanded-cards) .eg-ecard .eg-action-icon { grid-row: 1; }
+#eg-enc[data-kind="combat"] .eg-intent { color: #ffe6c1; background: #e4ab4610; border-color: #e4ab4659; }
+#eg-enc [data-act="enc-retry"] { color: var(--enc-ink); min-height: 32px; }
+.eg-perk [data-ability-preview] { overflow-wrap: anywhere; color: #dfc79e; }
+.eg-perk [data-ability-use]:disabled { opacity: .48; }
+.eg-chase-role { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 6px; color: var(--enc-ink); font-size: 12px; }
+.eg-chase-role button { min-height: 32px; color: inherit; }
+
+/* The energy meter opens learned actions without adding another icon to the composer. */
+#eg-hud button.eg-stress {
+    border: 0; border-radius: 6px; background: #eab77414; color: #eac89e;
+    padding: 3px 5px; font: inherit; cursor: pointer; min-width: max-content;
+}
+#eg-hud button.eg-stress span { margin-left: 4px; }
+#eg-state.eg-quick-abilities .eg-tabs { display: none; }
+.eg-ability-head, .eg-ability-all, .eg-prepared {
+    display: flex; gap: 10px; align-items: center; color: #eac89e;
+    font-size: 13px; font-variant-numeric: tabular-nums; min-height: 40px;
+}
+.eg-ability-head strong { margin-right: auto; font-size: 19px; color: #f5f0ec; }
+.eg-ability-head button, .eg-ability-all {
+    background: transparent; color: inherit; font: inherit; border: 0; cursor: pointer;
+}
+.eg-ability-head button { font-size: 24px; width: 40px; height: 40px; }
+.eg-ability-all { justify-content: center; color: var(--et-accent, #eac89e); margin: 8px auto 0; }
+.eg-ability-list { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); margin: 8px 0; }
+.eg-ability-list [data-ability-card] { min-width: 0; cursor: default; overflow-wrap: anywhere; padding: 12px; }
+.eg-ability-list [data-ability-card] b { font-size: 15px; }
+.eg-ability-list .eg-ability-description { color: #c4c0cd; font-size: 13px; }
+.eg-ability-list .eg-perk-own { border-color: #e0b58340; background: linear-gradient(115deg,#e7bb8410,#ffffff05); }
+.eg-ability-list .eg-ability-controls > * {
+    box-sizing: border-box; flex: 1 1 105px; min-height: 42px; margin: 0;
+    border-radius: 10px; padding: 7px 10px; font: inherit;
+}
+.eg-ability-list .eg-ability-controls select { background: #17161e; color: #eeeaf1; border: 1px solid #ffffff24; }
+.eg-ability-list .eg-ability-controls button { background: #e8c99e; color: #241e19; font-weight: 650; }
+.eg-ability-list [data-ability-preview] { margin-top: 4px; font-size: 12px; }
+
+/* Character dossier · route timeline */
+.eg-drama {
+    margin: 12px 0;
+    padding: 14px;
+    background: radial-gradient(ellipse at 100% 0, #58203c77, transparent 65%), #1a1622;
+    border: 1px solid #ee8fbd42;
+    border-radius: 17px;
+    color: #ffeef6;
+    overflow-wrap: anywhere;
+}
+.eg-drama-top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; color:#ff9ac8; font-size:12px; letter-spacing:.08em }
+.eg-drama strong { display:block; font-size:20px; margin:6px 0 }
+.eg-drama p { font-size:14px; color:#dbccda; line-height:1.45; margin:8px 0 }
+.eg-drama details { font-size:14px; color:#ffb6d6; margin-bottom:10px }
+.eg-drama summary { cursor:pointer; padding:9px 0 }
+.eg-drama-line { display:flex; gap:5px; padding:5px 0 }
+.eg-drama-line i { flex:1; height:4px; border-radius:6px; background:#ffffff19 }
+.eg-drama-line i.on { background:#ff8bbc; box-shadow:0 0 9px #ff5ca055 }
+.eg-drama-jealousy i { background:#fa84b4 }
+.eg-drama-hurt i { background:#b49bff }
+.eg-drama-suspicion i { background:#ffbc78 }
+.eg-drama-risk { margin-top:12px; padding-top:10px; border-top:1px solid #ffffff20; color:#ffc58c; font-size:14px; line-height:1.5 }
+
+/* Ink and rose · shared game sheets */
+.eg-glyph { width:20px; height:20px; display:inline-block; flex:none; vertical-align:middle }
+#eg-state, #eg-card { background:linear-gradient(165deg,#201e2b 0,#14131c 220px); color:#f6f2fa }
+#eg-state .eg-tabs { gap:2px; padding:4px 8px 9px; border-bottom:1px solid #ffffff12 }
+#eg-state .eg-tab { gap:5px; border-radius:12px; color:#b6b1c6; font-size:clamp(10px,2.95vw,12px); letter-spacing:0; padding-inline:0 }
+#eg-state .eg-tab i { opacity:1; display:grid; place-items:center; filter:none }
+#eg-state .eg-tab.eg-on { color:#ffc0d9; background:#ff8db71a; border-color:#ffaaca36 }
+#eg-state .eg-tab u { width:6px; height:6px; right:calc(50% - 15px); box-shadow:0 0 6px #f4b65d77 }
+.eg-dossier { margin-top:10px; padding:14px; border:1px solid #ffbbdf30; border-radius:20px; overflow:hidden; background:radial-gradient(ellipse at 5% 0,#65395266,transparent 65%),linear-gradient(135deg,#2c2132,#242339) }
+.eg-dossier .eg2-hero { overflow:clip; position:relative; padding:4px 0; gap:14px; isolation:isolate }
+.eg-dossier .eg2-hero::before { content:""; position:absolute; z-index:-1; right:-8px; width:80px; height:80px; transform:rotate(45deg); background:repeating-linear-gradient(45deg,#c7b3ff1c 0 1px,transparent 1px 7px); box-shadow:0 0 0 8px #c7b3ff0b,0 0 0 17px #c7b3ff08; border:1px solid #c7b3ff25 }
+.eg-dossier .eg2-ring { --eg-a:#ff9ac4; width:60px; height:60px; box-shadow:0 0 0 4px #ffffff08 }
+.eg-dossier .eg2-hero-main b { font-size:21px; overflow-wrap:anywhere; max-width:100% }
+.eg-dossier .eg2-hero-main span { font-size:13px; color:#ffbad7 }
+.eg-dossier .eg2-hero-main small, .eg-dossier .eg2-stat small { color:#c9c1d5 }
+.eg-dossier .eg2-stats { gap:0; padding-top:12px; border-top:1px solid #ffffff18 }
+.eg-dossier .eg2-stat { padding:0 8px; background:none; border:0; border-radius:0; font-family:inherit }
+.eg-dossier .eg2-stat:first-child { padding-left:0 }
+.eg-dossier .eg2-stat:last-child { padding-right:0 }
+.eg-dossier .eg2-stat + .eg2-stat { border-left:1px solid #ffffff19 }
+.eg-dossier .eg2-stat b { white-space:normal; overflow-wrap:anywhere }
+.eg-dossier .eg2-stat span:has(.eg-pip) { display:flex; gap:3px; align-items:center }
+.eg-dossier .eg-pip { margin:0; height:5px; border-radius:3px; flex:1; box-shadow:none }
+#eg-state .eg-enc-start .eg-btn { display:flex; gap:8px; align-items:center; justify-content:center; border-radius:13px; font-size:14px }
+#eg-state [data-enc=nsfw] { color:#ffb5d3; border-color:#ff93b94d; background:#ff93b914 }
+#eg-state [data-enc=combat] { color:#ffc59a; border-color:#ffb6894d; background:#ffb68914 }
+.eg-skill-row:has(.eg-skill-info) { --ink:#c4b1ff; padding:10px 0 }
+.eg-skill-row:has(.eg-ink-might,.eg-ink-resolve) { --ink:#ffb583 }
+.eg-skill-row:has(.eg-ink-charm,.eg-ink-passion) { --ink:#ff9ac2 }
+.eg-skill-row:has(.eg-ink-insight) { --ink:#8fdaff }
+.eg-skill-row:has(.eg-skill-info) .eg2-ico { color:var(--ink); background:color-mix(in srgb,var(--ink) 10%,transparent); border:0 }
+.eg-skill-row:has(.eg-skill-info) .eg-dot { width:9px; height:5px; margin-left:2px; border:0; background:#ffffff22; border-radius:2px }
+.eg-skill-row:has(.eg-skill-info) .eg-dot.on { background:var(--ink) }
+.eg-skill-info { overflow-wrap:anywhere; margin-top:3px; font-size:12px; color:#bcb6ca; font-weight:400; line-height:1.45 }
+.eg-skill-info summary { cursor:pointer; list-style:none }
+.eg-skill-info summary::after { content:' ›'; color:var(--ink) }
+.eg-skill-info[open] summary { color:var(--ink) }
+.eg-roster { display:flex; align-items:center; justify-content:space-between; margin:15px 2px 12px; font-size:18px }
+.eg-roster span { color:#beb7cc; font-size:13px }
+.eg-thread { color:#ffb1cf; font-size:12px; line-height:1.5 }
+.eg2-npc .eg2-ava { border-radius:16px; background:color-mix(in srgb,var(--c) 13%,#1d1b27); color:var(--c); border:1px solid color-mix(in srgb,var(--c) 35%,transparent); box-shadow:none; object-fit:cover }
+.eg2-npc > .eg-glyph { color:#aaa3b8; width:16px }
+.eg2-npc .eg2-mbars { margin-top:7px }
+.eg2-npc .eg2-npc-head b, .eg-card-who h3 { overflow-wrap:anywhere }
+.eg-sheet .eg-here { background:#a7bcff22; color:#bdccff; font-size:11px; padding:3px 8px }
+#eg-card .eg-card-hero { padding:14px; gap:14px; background:linear-gradient(120deg,color-mix(in srgb,var(--c) 16%,#211d2b),#211d2b); border:1px solid #ffffff18 }
+#eg-card .eg-card-ava { width:68px; height:68px; flex-basis:68px; border-radius:19px; border:1px solid var(--c); box-shadow:0 0 0 4px #ffffff09 }
+#eg-card .eg-cbar-track { height:6px }
+.eg-signed { position:relative }
+.eg-signed i { position:absolute }
+.eg-signed::after { content:""; position:absolute; inset:0 auto 0 50%; width:1px; background:#ffffff88 }
+@media (prefers-reduced-motion:no-preference) {
+    .eg-dossier,.eg-roster,.eg-card-hero,.eg2-npc { animation:eg-ink-reveal .23s ease-out }
+    @keyframes eg-ink-reveal { from { opacity:.2; transform:translateY(6px) } }
+}
+
+.eg3-pad:has(.eg-ladder) { container-type:inline-size }
+@container (max-width: 355px) {
+    .eg-ladder { grid-template-columns:repeat(4,minmax(0,1fr)); row-gap:12px }
+    .eg-st small { font-size:11px }
+}
+@media (max-width:420px) {
+    .eg-ladder { grid-template-columns:repeat(4,minmax(0,1fr)); row-gap:12px }
+    .eg2-npc-head { flex-wrap:wrap }
+    .eg-dossier .eg2-hero-main b, .eg-card-who h3 { font-size:clamp(17px,5.25vw,21px); line-height:1.2 }
+    .eg-skill-row:has(.eg-plus) { display:grid; grid-template-columns:34px minmax(0,1fr) 40px; gap:4px 10px }
+    .eg-skill-row:has(.eg-plus) .eg-dots { grid-column:2; justify-self:start }
+    .eg-skill-row:has(.eg-plus) .eg-plus { grid-column:3; grid-row:1/3; width:40px; height:40px }
+}

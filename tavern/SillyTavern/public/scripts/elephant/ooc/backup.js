@@ -29,7 +29,7 @@ export function readBackup(raw) {
     return file.changes;
 }
 
-export function prepareRestore(edit, current, schema, varsOf) {
+export function prepareRestore(edit, current, schema, varsOf, allowEmpty = false) {
     const { old, value } = edit;
     if (current === value || old === value) return { status: 'same' };
 
@@ -45,6 +45,6 @@ export function prepareRestore(edit, current, schema, varsOf) {
         conflict = false;
     }
     if (schema && (append === null || (current && !next.startsWith(current + '\n\n')))) return { status: 'incompatible' };
-    if (!compatible(current)) return { status: 'incompatible' };
+    if (!(allowEmpty && !next.trim()) && !compatible(current)) return { status: 'incompatible' };
     return { status: 'restore', old: current, value: next, conflict };
 }

@@ -22,7 +22,7 @@ export const SIZES = {
     landscape: { width: 1216, height: 832, label: 'Горизонтально 1216×832' },
 };
 
-import { DNA_VERSION, DNA_SYSTEM, DNA_PROMPT, PROMPT_SYSTEM, PROMPT_TEMPLATES, extractFrame, fixTags, extractPrompt, fill, negativeFor, styleNegative, stylePrefixFor, parseDna, enforceCharTag, firstPerson, viewerBody } from './imageprompt.js';
+import { DNA_VERSION, DNA_SYSTEM, DNA_PROMPT, PROMPT_SYSTEM, PROMPT_TEMPLATES, prepareIllustration, fill, negativeFor, styleNegative, stylePrefixFor, parseDna, viewerBody } from './imageprompt.js';
 export * from './imageprompt.js';
 
 export async function loadModels() {
@@ -77,7 +77,7 @@ export async function buildPrompt(settings, mode, mesId) {
     const character = currentCharacter();
     const [dna, avatar] = await Promise.all([visualDna(settings).catch(() => ''), avatarAppearance(settings, character)]);
     if (character?.key !== currentCharacter()?.key || c.chatMetadata !== ctx().chatMetadata) throw new Error('Чат сменился');
-    const state = memoryState();
+    const state = mesId === c.chat.length - 1 ? memoryState() : '';
     const exact = String(settings.dnaTag?.[character?.key] || '').trim();
     // the player can be in the frame only when the app knows what they look like
     const look = settings.duo === false ? '' : await personaLook(settings, { generate: ['duo', 'auto'].includes(mode) }).catch(() => '');
@@ -97,20 +97,11 @@ export async function buildPrompt(settings, mode, mesId) {
     const template = custom && /PROMPT:/.test(custom) ? custom : (PROMPT_TEMPLATES[key] || PROMPT_TEMPLATES.auto);
     if (character?.key !== currentCharacter()?.key || c.chatMetadata !== ctx().chatMetadata) throw new Error('Чат сменился');
     const imageEvidence = avatar ? '\n' + renderPrompt('avatar_apply', { char: c.name2, appearance: avatar }) : '';
-    const out = await callHelper(settings, PROMPT_SYSTEM, fill(template, vars) + imageEvidence, 800);
+    const aspect = settings.size === 'square' ? 'square' : settings.size === 'portrait' || (mode === 'portrait' && (!settings.size || settings.size === 'auto')) ? 'vertical' : 'wide';
+    const direction = renderPrompt('image_direction', { char: c.name2, aspect });
+    const out = await callHelper(settings, PROMPT_SYSTEM, [fill(template, vars), imageEvidence, direction].filter(Boolean).join('\n'), 1300, { requireComplete: true });
     log('image prompt draft', out);
-    const frame = mode === 'auto' ? extractFrame(out) : mode;
-    let prompt = fixTags(extractPrompt(out));
-    // An original character has no Danbooru tag: a bare name tag would only confuse the image model.
-    const nameTag = String(c.name2 || '').trim().toLowerCase();
-    if (nameTag && dna && !dna.toLowerCase().includes(nameTag)) prompt = prompt.split(',').map(t => t.trim()).filter(t => t.toLowerCase() !== nameTag).join(', ');
-    // The exact Danbooru tag from the character's settings replaces whatever short form the helper wrote.
-    if (exact && frame !== 'scene') prompt = enforceCharTag(prompt, exact);
-    // "pov" is never sent (it draws idle hands); a wide shot also loses the viewer's hands.
-    prompt = firstPerson(prompt);
-    if (frame === 'duo') prompt = prompt.split(',').map(t => t.trim()).filter(t => !/^(pov hands?|faceless (male|female)|solo)$/i.test(t)).join(', ');
-    if (frame === 'scene') prompt = prompt.split(',').map(t => t.trim()).filter(t => !/^pov hands?$/i.test(t)).join(', ');
-    return { prompt: clampWords(prompt, 120), mode: frame };
+    return prepareIllustration(out, { mode, look, name: c.name2, exact, dna });
 }
 
 export async function generateImage(settings, prompt, mode, signal) {
@@ -151,7 +142,7 @@ export async function generateImage(settings, prompt, mode, signal) {
 }
 
 /** Saves the image under the character's folder and attaches it to the message. */
-export async function attachToMessage(mesId, base64, prompt, mode) {
+export async function attachToMessage(mesId, base64, prompt, mode, checkTarget) {
     const c = ctx();
     const message = c.chat[mesId];
     if (!message) return null;
@@ -159,6 +150,7 @@ export async function attachToMessage(mesId, base64, prompt, mode) {
     const name = `${mode}_${Date.now()}`;
     const url = await saveBase64AsFile(base64, folder, name, 'jpg');
 
+    checkTarget?.();
     message.extra ??= {};
     if (!Array.isArray(message.extra.media)) message.extra.media = [];
     if (!message.extra.media.length) message.extra.media_display = 'gallery';

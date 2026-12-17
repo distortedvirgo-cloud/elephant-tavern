@@ -451,5 +451,5 @@ export async function init() {
         st.handleBack = () => ($('#ef-sheet').hasClass('ef-busy') ? true : close()) || original();
         st.__efBack = true;
     }
-    globalThis.ElephantCore = { ...(globalThis.ElephantCore || {}), forge: { open, parseCard, openPersona, parsePersona } };
+    globalThis.ElephantCore = { ...(globalThis.ElephantCore || {}), forge: { open, parseCard: parseForgeCard, openPersona, parsePersona } };
 }

@@ -229,6 +229,7 @@ function quickActions() {
     const state = game?.isActive() ? game.currentState() : null;
     const actions = [];
     if (ctx().chat?.length) actions.push(['ooc', 'Редактор инструкций OOC', 'fa-pen', () => openPromptEditor()]);
+    if (state) actions.push(['abilities', 'Умения', 'fa-wand-magic-sparkles', () => game.openAbilities()]);
     if (state && game.canOpenMap(state)) actions.push(['map', 'Карта', 'fa-map', () => game.openStateSheet('map')]);
     if (state?.items?.length) actions.push(['items', 'Инвентарь', 'fa-box-open', () => game.openStateSheet('items')]);
     if (canOpenArtifact()) {

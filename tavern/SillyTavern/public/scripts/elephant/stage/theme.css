@@ -162,3 +162,26 @@ body.et-shell #eg-hud { background: var(--et-surface-cover); border-radius: 8px;
 .eg-map-detail small { color: var(--et-surface-muted); }
 .eg-map-detail button { margin: 3px; }
 .eg-deeds { padding-inline-start: 20px; overflow-wrap: anywhere; }
+
+.eg-atlas { --route-ink: #e7bd88; min-width: 0; }
+.eg-atlas header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.eg-atlas header strong { font-size: 19px; }
+.eg-atlas header small, .eg-atlas .eg-map-node small { color: var(--route-ink); }
+.eg-atlas .eg-map-tools { margin: 8px 0; }
+.eg-atlas .eg-map-tools select { width: 0; min-height: 40px; padding: 6px; background: #211f27; color: inherit; border: 1px solid #ffffff25; border-radius: 9px; }
+.eg-atlas .eg-map-view { height: clamp(185px,32dvh,380px); background: radial-gradient(#ffffff14 1px, transparent 1px) 0 0 / 16px 16px,#131219; }
+.eg-atlas .eg-map-node { box-sizing: border-box; background: #26252f; border-color: #676571; color: #e4e0ea; }
+.eg-atlas .eg-map-node.eg-route { border-color: var(--route-ink); background: #382f29; }
+.eg-atlas .eg-map-node[data-current="true"] { border: 2px solid var(--route-ink); color: #fff3e0; }
+.eg-atlas .eg-map-node[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 3px; }
+.eg-atlas polyline.eg-route { stroke: var(--route-ink); stroke-width: 3; }
+.eg-atlas .eg-map-detail small { margin: 7px 0 3px; color: #c3bdce; }
+.eg-atlas .eg-map-detail button { max-width: 100%; margin: 3px 4px 3px 0; white-space: normal; overflow-wrap: anywhere; }
+.eg-atlas .eg-route-steps { font-size: 13px; line-height: 1.55; color: var(--route-ink); max-height: 6.2em; overflow-y: auto; margin: 6px 0; }
+.eg-atlas .eg-map-detail .eg-route-go { width: 100%; background: var(--route-ink); color: #261d16; font-weight: 650; border-radius: 10px; }
+.eg-atlas .eg-find-place, .eg-atlas .eg-place-results button {
+    display: block; width: 100%; padding: 9px 10px; min-height: 42px; box-sizing: border-box;
+    background: var(--et-surface-input); border: 1px solid var(--et-surface-edge); border-radius: 8px;
+    color: inherit; margin-top: 6px; font: inherit; text-align: left; overflow-wrap: anywhere;
+}
+.eg-atlas .eg-place-results { max-height: 22dvh; overflow-y: auto; overscroll-behavior: contain; }

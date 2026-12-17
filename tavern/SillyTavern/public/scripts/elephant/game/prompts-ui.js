@@ -39,7 +39,7 @@ function listHtml() {
             const empty = !P.textOf(id).trim();
             return `<button class="eg2-prow" data-pid="${id}">
                 <span class="eg2-prow-main"><b>${esc(p.title)}</b><small>${esc(p.desc)}</small></span>
-                ${lost.length ? '<span class="eg2-pill eg2-pill-bad">⚠ нет вставки</span>' : changedFamily(id) ? '<span class="eg2-pill eg2-pill-gold">изменён</span>' : empty ? '<span class="eg2-pill">пусто</span>' : ''}
+                ${empty && P.optionalTone(id) ? '<span class="eg2-pill">выключено</span>' : lost.length ? '<span class="eg2-pill eg2-pill-bad">⚠ нет вставки</span>' : changedFamily(id) ? '<span class="eg2-pill eg2-pill-gold">изменён</span>' : empty ? '<span class="eg2-pill">пусто</span>' : ''}
                 <i class="fa-solid fa-chevron-right"></i>
             </button>`;
         }).join('');
@@ -70,7 +70,7 @@ const VARS_RU = {
     level: 'уровень героя', name: 'имя персонажа', card: 'карточка персонажа', era: 'эпоха', description: 'описание из карточки', scenario: 'сценарий из карточки',
     opening: 'первые сообщения чата', today: 'сегодняшняя дата', forced: 'пометка «она начала без спроса»', partner_record: 'что игра знает о партнёрше', cards: 'правила карточек',
     round: 'номер раунда', variant: 'вариация сцены', partner: 'с кем сцена', sheet: 'сведения о партнёрше или противнике', bars: 'шкалы сцены', last_moves: 'последние ходы',
-    participants: 'участники', target: 'выбранная цель',
+    participants: 'участники', target: 'выбранная цель', next: 'следующий этап отношений', why: 'что влияет на темп', stop: 'правило прерывания сцены',
 };
 
 function varsHtml(id, text) {
@@ -91,12 +91,13 @@ function editHtml(id) {
     }).join('');
     return `
         <div class="eg2-head"><button class="eg2-x" data-pa="back" aria-label="Назад"><i class="fa-solid fa-arrow-left"></i></button><h3 class="eg-title">${esc(p.title)}</h3></div>
-        <p class="eg-muted eg2-lead">${esc(p.desc)}</p>
+        <p class="eg-muted eg2-lead">${esc(p.desc)}${P.optionalTone(id) ? ' Чтобы выключить блок, очисти текст и сохрани. «Сбросить» вернёт исходную версию.' : ''}</p>
         <textarea class="text_pole eg2-ta" data-tid="${id}" id="egp_text" rows="14" spellcheck="false" placeholder="${p.text ? '' : 'Пусто. Напиши свои правила — по-английски модель понимает точнее, по-русски тоже можно.'}">${esc(P.textOf(id))}</textarea>
         <div id="egp_vars">${varsHtml(id, P.textOf(id))}</div>
         ${formats}
         <div class="eg2-actions">
             <button class="eg-btn" data-pa="save">Сохранить</button>
+            ${P.optionalTone(id) ? '<button class="eg-btn eg-btn-ghost" data-pa="clear-tone">Очистить</button>' : ''}
             <button class="eg-btn eg-btn-ghost" data-pa="reset" ${changedFamily(id) ? '' : 'disabled'}>Сбросить</button>
         </div>`;
 }
@@ -118,7 +119,7 @@ async function aiEdit(ask) {
     const ss = D.stageSettings();
     const all = D.S().promptsAll;
     const pool = Object.entries(P.PROMPTS).filter(([, p]) => all || !p.locked);
-    const catalog = pool.map(([id, p]) => `### ${id} — ${p.title}${p.desc ? `: ${p.desc}` : ''}\n${P.textOf(id) || '(empty)'}`).join('\n\n');
+    const catalog = pool.map(([id, p]) => `### ${id}${P.optionalTone(id) ? " [optional tone]" : ""} — ${p.title}${p.desc ? `: ${p.desc}` : ''}\n${P.textOf(id) || '(empty)'}`).join('\n\n');
     const pick = await D.callHelper(ss, 'You maintain the prompt templates of a narrative RPG app. Output only JSON.',
         `The player wants to change how the game behaves. Decide which prompt templates must be edited to do what they ask.
 
@@ -133,12 +134,16 @@ ${catalog}
 </templates>
 
 Reply with ONE line of JSON: {"changes":[{"id":"template id from the list","what":"exactly what to change in this template, in English; if the player gave exact text to insert, say where it goes and that it is inserted verbatim"}],"reply_ru":"одно-два предложения игроку по-русски: что именно будет изменено; если просьба не про поведение игры или её нельзя выполнить правкой промптов — объясни почему и оставь changes пустым"}
-Pick only the templates that really need to change (usually one to three). Use only ids from the list. narrator_extra is the place for new standing rules for the storyteller that fit nowhere else. Keep "what" short: never copy the player's text into it, the editor will see the request itself. Answer at once with the JSON line: no reasoning, no preamble, no code fences.`, 6000, { json: true, requireComplete: true });
+For an explicit request to disable an [optional tone] template, include "disable":true alongside "id" and "what". Pick only the templates that really need to change (usually one to three). Use only ids from the list. narrator_extra is the place for new standing rules for the storyteller that fit nowhere else. Keep "what" short: never copy the player's text into it, the editor will see the request itself. Answer at once with the JSON line: no reasoning, no preamble, no code fences.`, 6000, { json: true, requireComplete: true });
     const j = parseJson(pick);
     const wanted = (Array.isArray(j?.changes) ? j.changes : []).filter(c => pool.some(([id]) => id === c?.id) && String(c?.what || '').trim()).slice(0, 4);
     const out = { reply: String(j?.reply_ru || '').slice(0, 400) || (j ? '' : 'Модель ответила не по формату — попробуй ещё раз или поправь промпт вручную.'), changes: [] };
     for (const c of wanted) {
         const cur = P.textOf(c.id);
+        if (c.disable === true && P.optionalTone(c.id)) {
+            if (cur.trim()) out.changes.push({ id: c.id, what: String(c.what), before: cur, after: '' });
+            continue;
+        }
         const empty = !cur.trim();
         const text = await D.callHelper(ss, 'You edit one prompt template. Output only the complete new template text, nothing else.', empty
             ? `This prompt template is empty: it holds extra standing rules added to the game's instructions. Write only the rule lines the change needs: ${String(c.what).slice(0, 1200)}
@@ -212,6 +217,9 @@ function bind() {
         .on('click', '[data-pa="close"]', () => D.back())
         .on('click', '[data-pa="back"]', () => { view = { name: 'list', ask: view.ask }; render(); })
         .on('change', '#egp_all', function () { D.S().promptsAll = this.checked; D.ctx().saveSettingsDebounced(); })
+        .on('click', '[data-pa="clear-tone"]', () => {
+            if (P.optionalTone(view.id)) $('#egp_text').val('').trigger('input');
+        })
         .on('input', '#egp_text', function () { $('#egp_vars').html(varsHtml(view.id, this.value)); })
         .on('click', '[data-var]', function () {
             const ta = document.getElementById('egp_text');
@@ -267,10 +275,10 @@ function bind() {
 
 export function openPrompts(deps) {
     D = deps;
+    D.openSheet('eg-prompts');
     view = { name: 'list' };
     render();
     bind();
-    D.openSheet('eg-prompts');
 }
 
 /* tests only */

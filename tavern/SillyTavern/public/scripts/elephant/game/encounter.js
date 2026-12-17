@@ -185,7 +185,8 @@ export function detectEncounter(report, reply, before, after, userName) {
  */
 export function startEncounter(state, opts = {}) {
     const s = E.ensureState(clone(state));
-    const variant = VARIANTS[opts.variant] ? opts.variant : (opts.kind === 'combat' ? 'fight' : 'duet');
+    delete s.dismissedEncounter;
+    const variant = Object.hasOwn(VARIANTS, opts.variant) && (!opts.kind || VARIANTS[opts.variant].kind === opts.kind) ? opts.variant : (opts.kind === 'combat' ? 'fight' : 'duet');
     const v = VARIANTS[variant];
     const partner = String(opts.partner || '').trim().slice(0, 40) || (v.kind === 'nsfw' ? '?' : 'Противник');
     const npc = findNpc(s, partner);
@@ -258,6 +259,16 @@ export function cleanPrefs(p = {}) {
     return { loves, likes, dislikes };
 }
 
+export function defaultIntent(enc) {
+    if (enc.kind !== 'combat') return null;
+    const foe = aliveFoes(enc)[0];
+    if (!foe || ST.cannotStrike(foe)) return null;
+    const [ru, en] = enc.variant === 'chase' ? ['Меняет темп', 'changes pace']
+        : enc.variant === 'standoff' ? ['Усиливает давление', 'increases the pressure']
+            : ['Пытается перехватить инициативу', 'tries to take the initiative'];
+    return cleanIntent({ who: foe.name, ru, en, power: foe.power });
+}
+
 export function cleanIntent(i) {
     if (!i || typeof i !== 'object') return null;
     return {
@@ -301,6 +312,71 @@ export function cleanOptions(list, kind = 'nsfw') {
         inflict: ST.statusId(o?.inflict) || '',
         inflict_turns: ST.modelDuration(o?.inflict_turns),
     })).filter(o => o.en);
+}
+
+// Only exact inventory matches can power an item card. Never consume a similar item.
+function carried(state, option) {
+    return option.item && state.items.find(name => name.toLowerCase() === option.item.trim().toLowerCase());
+}
+
+// A missing classifier must not turn a question or an attempt to retreat into an attack.
+export function freeOption(enc, text, classified) {
+    const kinds = enc.kind === 'combat' ? KINDS_COMBAT : KINDS_NSFW;
+    const en = String(text || '').trim();
+    if (kinds.includes(classified?.kind)) return { ...classified, en, ru: classified.ru || en };
+    const action = (kind, skill) => ({ kind, skill, en, ru: en.slice(0, 60), power: 2 });
+    if (enc.kind !== 'combat') return action('resist', 'resolve');
+    if (/отступаю|убегаю|бегу|уношу ноги|скрываюсь|\b(flee|run away|retreat|escape)\b/iu.test(en)) return action('flee', 'finesse');
+    if (/прикрываю|защища|уклоня|парирую|блокирую|\b(guard|defend|dodge|parry|protect)\b/iu.test(en)) return action('defend', 'resolve');
+    if (/^[«"„“]|говорю|прошу|спрашиваю|уговариваю|предлагаю|\b(say|ask|persuade|negotiate)\b/iu.test(en)) return action('talk', 'charm');
+    if (/обманываю|отвлекаю|финт|\b(feint|trick|distract)\b/iu.test(en)) return action('trick', 'insight');
+    if (/атакую|бью|наношу удар|\b(attack|punch|strike)\b/iu.test(en)) return action('attack', 'might');
+    return action('defend', 'resolve');
+}
+
+export function playableOptions(state) {
+    const enc = state?.enc;
+    if (enc?.status !== 'active') return [];
+    const available = o => o?.en && !heroBlocked(state, enc, o)
+        && (o.kind !== 'item' || carried(state, o))
+        && (o.kind !== 'flee' || !ST.cannotLeave(state));
+    if (ST.blockOf(state) === 'act') return [];
+    const generated = (enc.options || []).filter(available);
+    if (generated.length) return generated;
+    return fallbackOptions(enc).filter(available);
+}
+
+function fallbackOptions(enc) {
+
+    const card = (kind, skill, ru, en) => ({ kind, skill, ru, en, power: 2 });
+    const guard = card('defend', 'resolve', 'Держать оборону', 'I brace for the next move.');
+    const talk = card('talk', 'charm', 'Предложить перемирие', 'I propose a truce.');
+    const escape = card('flee', 'finesse', 'Выйти из боя', 'I look for a chance to disengage.');
+    let choices;
+    if (enc.kind === 'nsfw') {
+        choices = [
+            card('resist', 'resolve', 'Взять паузу', 'I take a moment to collect myself.'),
+            card('redirect', 'insight', 'Замедлить темп', 'I slow down and pay attention to {target}.'),
+            card('please', 'charm', 'Спросить о желаниях', 'I ask {target} what they would like.'),
+            card('defy', 'resolve', 'Обозначить границы', 'I make my boundaries clear.'),
+        ];
+    } else if (targetOf(enc)?.side === 'ally') {
+        choices = [card('defend', 'resolve', 'Прикрыть союзника', 'I try to protect {target}.'),
+            card('talk', 'charm', 'Поддержать союзника', 'I encourage {target}.')];
+    } else if (enc.variant === 'chase') {
+        const chasing = enc.role === 'chaser';
+        choices = [
+            card('trick', 'insight', chasing ? 'Предугадать маршрут' : 'Запутать следы',
+                chasing ? 'I anticipate the next turn.' : 'I try to shake off pursuit.'),
+            card('flee', 'finesse', chasing ? 'Сократить разрыв' : 'Оторваться',
+                chasing ? 'I try to close the gap.' : 'I try to pull ahead.'), guard, talk];
+    } else if (enc.variant === 'standoff') {
+        choices = [talk, card('trick', 'insight', 'Поймать на блефе', 'I try to call the bluff.'), guard, escape];
+    } else {
+        choices = [card('attack', 'might', 'Перехватить инициативу', 'I press the attack against {target}.'),
+            card('trick', 'finesse', 'Обманный манёвр', 'I try to wrong-foot {target}.'), guard, escape];
+    }
+    return cleanOptions(choices, enc.kind);
 }
 
 export function findNpc(s, name) {
@@ -365,12 +441,15 @@ export function previewOption(state, option) {
     const enc = state?.enc;
     if (!enc) return [];
     const out = [];
-    const edge = usesEdge(enc, option);
+    const target = targetOf(enc);
+    const edge = usesEdge(enc, option) || (target && target.side !== 'ally' && ST.isOpen(target) && PAYOFF_KINDS[enc.kind].includes(option.kind));
     const m = edge ? EDGE_MULT : 1;
     const k = option.kind;
     if (enc.kind === 'combat') {
         const base = (10 + 8 * option.power) * m;
-        if (enc.variant === 'chase') {
+        if (targetOf(enc)?.side === 'ally' && ['defend', 'talk', 'item'].includes(k)) {
+            out.push('🛡 поддержка союзника');
+        } else if (enc.variant === 'chase') {
             const step = Math.round(1.4 * base * ({ attack: 1, trick: 1.1, flee: 1, item: 1.1, defend: 0.5, talk: 0.4 }[k] ?? 0.8));
             out.push(`📏 ${enc.role === 'chaser' ? '−' : '+'}${step}`);
         } else if (k === 'flee') out.push('🚪 выйти из боя');
@@ -414,7 +493,12 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
     const enc = s.enc;
     if (!enc || enc.status !== 'active') return { state: s, round: null };
     for (const participant of enc.participants ?? []) upgrade(participant);
-    const option = cleanOptions([option0], enc.kind)[0] || { ru: '…', en: '…', skill: 'passion', power: 1, tags: [], kind: 'act', stage: 0 };
+    const option = cleanOptions([option0], enc.kind)[0];
+    if (!option) return { state: s, round: null };
+    if (ST.blockOf(s) === 'act' || heroBlocked(s, enc, option)
+        || (option.kind === 'item' && !carried(s, option))
+        || (option.kind === 'flee' && ST.cannotLeave(s))) return { state: s, round: null };
+    enc.intent ??= defaultIntent(enc);
     const set = optionSetup(s, option, { focus });
     if (set.prep && !set.blocked) s.abilityPrep = null;
     const roll = dice || E.rollDice(Math.random, set.adv ? 3 : 2);
@@ -425,7 +509,8 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
     if (set.focus) E.strain(s, 1, focusNotes, 'Собраться');
     if (usedEdge) enc.edge = false;
     const tgt = targetOf(enc);
-    if (tgt && enc.kind === 'combat' && enc.bars.foe != null) enc.bars.foe = tgt.bar;
+    const support = tgt?.side === 'ally' && ['defend', 'talk', 'item'].includes(option.kind);
+    if (tgt && !support && enc.kind === 'combat' && enc.bars.foe != null) enc.bars.foe = tgt.bar;
     if (tgt && enc.kind === 'nsfw') enc.bars.her = tgt.bar;
     const B = enc.bars;
     const before = clone(B);
@@ -433,6 +518,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
     const notes = focusNotes;
     const v = enc.variant;
     enc.round += 1;
+    let round;
     let intentLands = true;
     let refused = false;
     let effect = '';
@@ -574,21 +660,21 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         }
         enc.round_herPeak = herPeakNow;
         if (tgt) tgt.bar = B.her;
-        var round = { herPeak: herPeakNow, youPeak: youPeakNow };
+        round = { herPeak: herPeakNow, youPeak: youPeakNow };
     } else {
         // ---------------------------------------------------------- combat
         const k = option.kind;
         const dmgBase = (10 + 8 * option.power) * mult;
-        if (v === 'fight' || v === 'standoff') {
+        if (!support && (v === 'fight' || v === 'standoff')) {
             const share = { attack: 1, trick: 0.85, talk: v === 'standoff' ? 1 : 0.3, item: 1.1, defend: 0.35, flee: 0 }[k] ?? 0.6;
             B.foe = clamp(B.foe - Math.round(dmgBase * share), 0, 100);
-        } else if (v === 'chase') {
+        } else if (!support && v === 'chase') {
             const step = Math.round(1.4 * dmgBase * ({ attack: 1, trick: 1.1, flee: 1, item: 1.1, defend: 0.5, talk: 0.4 }[k] ?? 0.8));
             B.distance = clamp(B.distance + (enc.role === 'chaser' ? -step : step), 0, 100);
         }
         if (v === 'chase') { if (outcome === 'fail' || outcome === 'disaster') B.distance = clamp(B.distance + (enc.role === 'chaser' ? 5 : -5), 0, 100); }
-        else if (outcome === 'fail' || outcome === 'disaster') B.foe = clamp(B.foe + 5, 0, 100);
-        if (tgt) {
+        else if (!support && (outcome === 'fail' || outcome === 'disaster')) B.foe = clamp(B.foe + 5, 0, 100);
+        if (tgt && !support && B.foe != null) {
             tgt.bar = B.foe;
             if (hitAlly) {
                 const an = findNpc(s, tgt.name);
@@ -662,7 +748,11 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         if (harm) s = E.hurt(s, harm, ev, notes);
         if (stress) E.strain(s, stress, notes);
         // item use
-        if (k === 'item' && option.item) E.useItem(s, option.item, 1, notes);
+        const item = k === 'item' && carried(s, option);
+        if (item && s.gear[item]?.consumable) {
+            E.useItem(s, item, 1, notes);
+            E.markInventoryAction(s, item, 'use');
+        }
         const enc2 = s.enc;
         if (ev.some(e => e.kind === 'defeat')) { enc2.status = 'lost'; enc2.defeat = true; }
         else if (k === 'flee' && mult >= 1 && v !== 'chase' && !ST.cannotLeave(s)) enc2.status = 'fled';
@@ -671,7 +761,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         else if (B.foe != null && (enc2.participants?.length ? !aliveFoes(enc2).length : B.foe <= 0)) enc2.status = 'won';
         else if (v === 'standoff' && s.stress >= E.STRESS_MAX) enc2.status = 'lost';
         effect = mult >= 1 ? 'good' : mult > 0 ? 'weak' : 'nothing';
-        var round = { harm, stress };
+        round = { harm, stress };
         s.enc.bars = B;
     }
     const encNow = s.enc;
@@ -704,14 +794,17 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         ...round,
     };
     encNow.log = [...encNow.log, { round: rec.round, ru: option.ru, outcome, herPeak: rec.herPeak, youPeak: rec.youPeak }].slice(-20);
+    s.log = [{ label_ru: option.ru, skill: option.skill, dice: roll, outcome, dc: set.dc, mod: set.mod,
+        total: E.bestTwo(roll).reduce((sum, n) => sum + n, set.mod), push: set.focus }, ...s.log].slice(0, 30);
     encNow.lastRound = rec;
     encNow.options = [];
+    encNow.intent = null;
     if (encNow.status !== 'active') s = finishEncounter(s, notes);
     return { state: s, round: rec };
 }
 
 const COMP_EN = {
-    molest: 'a foe presses its advantage in a teasing, threatening way: grabbing, pinning, a torn cloak or sleeve, a lewd taunt — a brief, non-sexual or fading threat, never a sex scene.',
+    molest: 'a foe exploits the opening and gains leverage in the fight',
     interrupt: 'someone approaches or a sound outside makes them freeze and listen for a moment',
     laugh: 'she laughs at him (not cruelly, but it stings and breaks the rhythm)',
     pullback: 'she pulls back for a moment, hand on his chest, breathing, needing a second',
@@ -801,7 +894,7 @@ export function encounterBlock(state, userName = '{{user}}') {
         if (enc.status === 'active') lines.push(P.render('encounter_in_progress', { variant: v.en, participants: participants.length ? participants.map(p => p.name).join(', ') : who }));
         return lines.join('\n');
     }
-    if (enc.forced && enc.kind === 'nsfw') lines.push(`${who} started this without asking: she is taking ${u}, and he may struggle against it or give in.`);
+    if (enc.forced && enc.kind === 'nsfw') lines.push(`${who} initiated this encounter. Leave ${u}’s response to the player.`);
     lines.push(P.render('encounter_round', { variant: v.en, participants: enc.kind === 'nsfw' ? ` with ${participants.length > 1 ? participants.map(p => p.name).join(' and ') : who}` : ` against ${foeLabel(enc)}`, round: r.round }));
     if (participants.length > 1) {
         const band = (p) => enc.kind === 'nsfw' ? bandHer(p.bar) : p.side === 'ally' ? (p.bar <= 0 ? 'knocked out' : p.bar <= 40 ? 'battered' : 'holding up') : (p.bar <= 0 ? 'down' : p.bar <= 25 ? 'nearly broken' : p.bar <= 60 ? 'hurt' : 'still strong');
@@ -812,10 +905,13 @@ export function encounterBlock(state, userName = '{{user}}') {
     for (const n of r.notes.filter(x => x.kind === 'status')) lines.push(`NEW CONDITION: ${n.name || u} is now ${n.id.toUpperCase()} — show exactly how it happened in this beat.`);
     for (const n of r.notes.filter(x => x.kind === 'status_end')) lines.push(`${n.name || u} is no longer ${n.id}: show them shaking it off or being freed.`);
     for (const n of r.notes.filter(x => x.kind === 'helpless')) lines.push(`${n.name} is ${n.id} and cannot carry out their move this round: show them helpless, struggling or dazed instead.`);
-    if (enc.status === 'active') lines.push(P.render('encounter_continuity', { kind: enc.kind === 'nsfw' ? 'scene' : 'encounter', stop: enc.kind === 'nsfw' ? ` Her clear "stop" always counts: if ${who} wants it to end, she says so in words and the beat honours it.` : '' }));
+    if (enc.status === 'active') lines.push(P.render('encounter_continuity', {
+        kind: enc.kind === 'nsfw' ? 'scene' : 'encounter',
+        stop: enc.kind === 'nsfw' ? P.render('scene_stop', { char: who, user: u }) : '',
+    }));
     if (r.hitAlly) lines.push(`${u} turned on his ally ${who}: show her shock, hurt or anger; she may fight back or lose trust in him.`);
     const act = r.free ? `${u}'s own move` : `${u}'s move ("${r.option.en.replace(/\{target\}/g, who).replace(/^\*|\*$/g, '')}")`;
-    if (r.refused) lines.push(`THIS ROUND: ${act} — ${who} stops it or turns it down: ${enc.kind === 'nsfw' ? 'not that, not now; in character, the mood dips but she stays in the scene' : 'it fails'}.`);
+    if (r.refused) lines.push(`THIS ROUND: ${who} declines ${act}.`);
     else lines.push(`THIS ROUND: ${act} goes ${OUT_EN[r.outcome]}${enc.kind === 'nsfw' ? ` (effect on ${who}: ${r.effect})` : ''}.`);
     if (r.usedEdge) lines.push(`${userName} uses the opening made a moment ago: the move comes easier and lands with extra force.`);
     if (r.focus) lines.push(`${userName} pulls himself together for this one: focused, deliberate, spending real effort.`);
@@ -823,17 +919,18 @@ export function encounterBlock(state, userName = '{{user}}') {
     if (!r.refused && (r.outcome === 'fail' || r.outcome === 'disaster')) {
         const dis = r.outcome === 'disaster';
         if (enc.kind === 'nsfw') {
-            lines.push(`WHAT WENT WRONG: ${u}'s move ${dis ? 'badly backfires' : 'misjudges the moment'} — pick one that fits (wrong spot, too much too fast, a clumsy hand, bad timing, a line that falls flat). Show it clearly in the beat, and show ${who}'s mood visibly cooling: ${dis ? 'she stiffens, pulls back or loses the thread' : 'a flicker of disappointment, a breath of distance, less eager'}. Her pleasure dips instead of rising.`);
+            lines.push(`WHAT WENT WRONG: ${u}'s move ${dis ? 'backfires' : 'misses the mark'}. ${who}'s mood cools.`);
+            lines.push(P.render('scene_reaction', { user: u, char: who }));
             if (r.complication) lines.push(`COMPLICATION: ${COMP_EN[r.complication]}; show it clearly in this beat.`);
         } else {
             lines.push(`WHAT WENT WRONG: ${u}'s move ${dis ? 'goes badly wrong — a misjudged step, a bad angle, a slip' : 'is misjudged — too slow, wrong angle or wrong moment'}; show it, and show ${who} gaining ground because of it.${dis ? ` ${u} is shaken and off balance.` : ''}`);
         }
-    } else if (!r.refused && r.outcome === 'near' && enc.kind === 'nsfw') lines.push('It half-works: a small hitch or awkward beat takes a little of the heat out of the moment.');
+    } else if (!r.refused && r.outcome === 'near' && enc.kind === 'nsfw') lines.push('The move partly works. Keep the gain and show the hitch.');
     if (r.intent) lines.push(r.intentLands ? `THEN ${r.intent.who || who}: ${r.intent.en} — and it lands.` : `${r.intent.who || who} tried to ${r.intent.en.replace(/^she |^he |^they /i, '')} but ${u}'s move stops or turns it.`);
     const B = enc.bars;
     if (enc.kind === 'nsfw') {
         lines.push(`NOW (show through bodies and voices): ${who}: ${bandHer(B.her)}; ${bandYou(B.you, u)}${B.mood != null ? `; mood: ${B.mood >= 70 ? 'hot and close' : B.mood >= 40 ? 'good' : 'cooling, a little off'}` : ''}${B.control != null ? `; control: ${B.control >= 30 ? u + ' has the upper hand' : B.control <= -30 ? who + ' has the upper hand' : 'contested'}` : ''}${B.approval != null ? `; she is ${B.approval >= 70 ? 'very pleased with him' : B.approval >= 40 ? 'satisfied so far' : 'not yet impressed'}` : ''}${B.comfort != null ? `; her trust: ${B.comfort >= 60 ? 'she is giving herself completely' : B.comfort >= 30 ? 'holding' : 'shaky, she is close to stopping'}` : ''}.`);
-        if (r.herPeak) lines.push(`${who} CLIMAXES in this beat${enc.herPeaks > 1 ? ' (again)' : ''}: write it fully, broken speech and all.`);
+        if (r.herPeak) lines.push(`${who} CLIMAXES in this beat${enc.herPeaks > 1 ? ' (again)' : ''}: follow the established style and speech conditions.`);
         if (r.youPeak) lines.push(`${u} can't hold back any more: he climaxes in this beat${enc.together ? ', together with her' : ''}. Show it through her eyes and his body; do not write his words.`);
         if (r.notes.some(n => n.kind === 'spot')) lines.push(`${who} reacts unusually strongly: ${u} has found one of her most sensitive spots.`);
     } else {
@@ -843,15 +940,15 @@ export function encounterBlock(state, userName = '{{user}}') {
         const end = {
             won: enc.kind === 'nsfw' ? (enc.variant === 'her_lead' ? `${who} finally allows ${u} to finish. This is the last beat of the scene: let it land, then the afterglow.` : `This is the last beat of the scene: the release lands, then the afterglow.`) : `${u} wins: ${who} is beaten, gives up or is caught. Last beat of the encounter.`,
             early: `${u} came before her. Last beat of the scene: she reacts in character (teasing, amused, a little frustrated, or kind), afterglow.`,
-            lost: enc.kind === 'nsfw' ? (enc.variant === 'your_lead' ? `${who} stops the scene: it went too far for her. Last beat: she says stop (if she is bound or held, the word is enough and ${u} lets go at once), in character.` : `${who} wins this one. Last beat: she savours her victory, in character.`) : `${u} loses this ${v.en.replace(/^a /, '')}: the worst plausible outcome lands. Last beat of the encounter.`,
+            lost: enc.kind === 'nsfw' ? (enc.variant === 'your_lead' ? `${who} ends the scene. Show the decision through an available action or speech.` : `${who} wins this one. Last beat: she savours her victory, in character.`) : `${u} loses this ${v.en.replace(/^a /, '')}: the worst plausible outcome lands. Last beat of the encounter.`,
             draw: 'They break together. Last beat of the scene, then the afterglow.',
             fled: enc.kind === 'nsfw' ? `${u} breaks free and stops it. Last beat: ${who} reacts in character (amused, offended, hungry for a next time, or backing off).` : `${u} gets away. Last beat of the encounter.`,
             ended: 'This is the last beat of the encounter: wind it down.',
         }[enc.status];
         lines.push(end);
-        if (state.eroge && enc.kind === 'combat' && enc.status === 'lost') lines.push(`ERO-GE: the defeat leaves ${participants.find(p => p.side === 'ally')?.name || 'whoever lost (an ally or a female foe)'} in a revealing, helpless or humiliating predicament that ${u} can see — torn or slipping clothes, bindings, a compromising pose, capture; played for embarrassment and tease, then it moves to rescue, escape or aftermath. `);
+        if (state.eroge && enc.kind === 'combat' && enc.status === 'lost') lines.push(P.render('scene_defeat', { user: u, char: who }));
     }
-    return lines.join('\n');
+    return lines.filter(Boolean).join('\n');
 }
 
 // ------------------------------------------------------------------ helper prompts
@@ -904,7 +1001,7 @@ export function nextPrompt({ state, narration, user }) {
     return P.render('enc_next', {
         user,
         round: enc.round + 1, variant: VARIANTS[enc.variant].en, partner: enc.partner,
-        sheet: nsfw ? partnerSheet(state, enc) : `Opponent strength ${enc.power}/3. ${user} carries: ${E.itemsLine(state) || 'nothing useful'}.`,
+        sheet: nsfw ? partnerSheet(state, enc) : `${enc.variant === 'chase' ? user + ' is ' + (enc.role === 'chaser' ? 'pursuing. ' : 'fleeing. ') : ''}Opponent strength ${enc.power}/3. ${user} carries: ${E.itemsLine(state) || 'nothing useful'}.`,
         bars: Object.entries(enc.bars).map(([k, x]) => `${k} ${x}`).join(', '),
         last_moves: enc.log.slice(-3).map(l => l.ru).join('; ') || 'none',
         narration: String(narration || '').slice(-1600),

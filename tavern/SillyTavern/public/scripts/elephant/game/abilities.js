@@ -52,6 +52,25 @@ export function catalog(s) {
     return [...base, ...extras];
 }
 
+/** The learned version wins, then the world's version. Commands still accept template names. */
+export function choices(state) {
+    const list = catalog(state);
+    const selected = new Map(list.map(a => [a.key, a]));
+    for (const owned of state.abilities || []) {
+        const a = list.find(x => x.key === owned.key && x.id === owned.id);
+        if (a) selected.set(a.key, a);
+    }
+    return [...selected.values()];
+}
+
+export function learned(state, id) {
+    const query = normalize(id);
+    if (!query) return null;
+    const known = choices(state).filter(a => state.abilities.some(x => x.id === a.id && x.key === a.key));
+    return known.find(a => normalize(a.id) === query || normalize(a.name) === query)
+        ?? known.find(a => a.key === query || normalize(RULES[a.key].name) === query) ?? null;
+}
+
 /** No magic by default. Don't override an explicit mundane card or inability. */
 export function worldRules(raw, card) {
     const text = String(card ?? '');
@@ -59,7 +78,7 @@ export function worldRules(raw, card) {
     const supports = /(?:\b(?:magic|witch|wizard|sorcery|spellcaster)\b|магия|магический|заклинан|колдун|чароде)/iu.test(text);
     const magic = !denies && (raw?.magic === true || (!raw && supports));
     const offers = [];
-    const names = new Set(Object.values(RULES).map(r => normalize(r.name)));
+    const names = new Set([...Object.keys(RULES), ...Object.values(RULES).map(r => normalize(r.name))]);
     const offeredKeys = new Set();
     for (const o of Array.isArray(raw?.offers) ? raw.offers.slice(0, 20) : []) {
         const r = ruleOf(o?.key);
@@ -93,9 +112,10 @@ const controls = h => ST.listOf(h).some(e => e.id.startsWith('ability:') || ['ch
 const turnKey = s => Number(s.storySteps) || 0;
 const result = (state, text, { ok = false, spent = false, name = '' } = {}) => ({ state, text, ok, spent, name });
 
-export function cast(state, { id, target, option } = {}, { rng = Math.random, userName = '' } = {}) {
+// The preview uses exactly the same validation, resources and target as the final roll.
+function planCast(state, { id, target, option } = {}) {
     const s = E.ensureState(E.clone(state));
-    const a = catalog(s).find(x => x.id === id || normalize(x.name) === normalize(id));
+    const a = learned(s, id);
     const owned = a && s.abilities.find(x => x.id === a.id && x.key === a.key);
     const fail = why => result(state, why);
     if (!owned) return fail('Способность не изучена.');
@@ -107,7 +127,8 @@ export function cast(state, { id, target, option } = {}, { rng = Math.random, us
     const t = self ? { holder: s, npc: null, name: 'Герой' } : matches.length === 1 ? matches[0] : null;
     if ((a.magical || a.target) && !t) return fail('Выбери персонажа, который сейчас в сцене.');
     if (a.magical && controls(t.holder)) return fail('На цели уже действует контроль.');
-    const mode = a.key === 'shift' ? owned.mode : option;
+    const mode = a.key === 'shift' ? owned.mode : Object.keys(a.options || {}).find(k =>
+        normalize(k) === normalize(option) || normalize(a.options[k][0]) === normalize(option));
     if (a.options && !Object.hasOwn(a.options, mode)) return fail('Выбери вариант эффекта.');
     if (a.key === 'escape' && !ST.has(s, 'bound')) return fail('Героя сейчас ничто не удерживает.');
     let treatment;
@@ -120,23 +141,67 @@ export function cast(state, { id, target, option } = {}, { rng = Math.random, us
     const resistanceKey = t && normalize(t.npc?.name || t.name);
     // Keep resistance briefly across turning the encounter UI off and on.
     if (a.magical && s.abilityResistance.some(x => x.name === resistanceKey && x.until > turnKey(s))) return fail('Цель ещё сопротивляется магии разума.');
-    s.abilityUsedAt = turnKey(s);
-    E.strain(s, a.cost, null);
-    if (a.magical) s.abilityResistance = [...s.abilityResistance.filter(x => x.until > turnKey(s)), { name: resistanceKey, until: turnKey(s) + 2 }].slice(-30);
-    if (treatment) E.useItem(s, treatment[0], 1);
+    let check = null;
     if (a.magical || ['escape', 'aid', 'distract'].includes(a.key)) {
         const skill = a.magical || a.key === 'aid' ? 'lore' : a.key === 'escape' ? 'finesse' : 'charm';
         const power = Number(t?.npc?.skills?.resolve ?? t?.npc?.resolve ?? t?.holder?.power ?? 2);
         const dc = Math.min(15, Math.max(6, (a.magical ? 7 + (Number.isFinite(power) ? power : 2) : 8) + (E.DIFFICULTY[s.difficulty]?.dc ?? 0)));
         const bonus = ['escape', 'aid'].includes(a.key) ? 2 : 0;
-        const dice = E.rollDice(rng, E.hasAdvantage(state, skill) ? 3 : 2).sort((a, b) => b - a).slice(0, 2);
-        if ((dice[0] === 1 && dice[1] === 1) || (dice[0] + dice[1] + E.modifier(state, skill) + bonus < dc)) {
-            return result(s, `${a.name}${labelName}: ${a.magical ? 'цель сопротивилась' : 'не удалось'}.`, { spent: true, name: a.name });
-        }
+        check = { skill, dc, mod: E.modifier(state, skill) + bonus, adv: E.hasAdvantage(state, skill) };
+    }
+    return { s, a, t, mode, labelName, treatment, resistanceKey, check };
+}
+
+// Ability checks are binary. Double ones always fail, even with a large modifier.
+function passes({ dc, mod }, [x, y]) {
+    return x + y > 2 && x + y + mod >= dc;
+}
+
+export function preview(state, input) {
+    const { a, check, text, treatment } = planCast(state, input);
+    if (!a) return { available: false, text };
+    const cost = treatment ? ' · расходуется ' + treatment[0] : '';
+    if (!check) return { available: true, text: 'Без броска' + cost };
+    let wins = 0;
+    for (let x = 1; x <= 6; x++) for (let y = 1; y <= 6; y++) {
+        if (check.adv) {
+            for (let z = 1; z <= 6; z++) wins += Number(passes(check, E.bestTwo([x, y, z])));
+        } else wins += Number(passes(check, [x, y]));
+    }
+    const percent = Math.round(100 * wins / (check.adv ? 216 : 36));
+    return { available: true, percent, text: E.SKILLS[check.skill].ru + ' · сложность ' + check.dc + ' · ' + percent + '%' + cost };
+}
+
+export function cast(state, input, { rng = Math.random, userName = '' } = {}) {
+    const plan = planCast(state, input);
+    const { s, a, t, mode, labelName, treatment, resistanceKey, check } = plan;
+    if (!a) return plan;
+    s.abilityUsedAt = turnKey(s);
+    E.strain(s, a.cost, null);
+    if (a.magical) s.abilityResistance = [...s.abilityResistance.filter(x => x.until > turnKey(s)), { name: resistanceKey, until: turnKey(s) + 2 }].slice(-30);
+    if (treatment) {
+        E.useItem(s, treatment[0], 1);
+        E.markInventoryAction(s, treatment[0], 'use');
+    }
+    let detail = '−' + a.cost + ' ⚡' + (treatment ? ' · −1 ' + treatment[0] : '');
+    const finish = (ok, message) => {
+        const text = a.name + labelName + ': ' + message + '.';
+        s.journal = [...(s.journal || []), { turn: s.turn, time: s.time, text, sub: detail, tone: ok ? 'info' : 'bad' }].slice(-80);
+        return result(s, text, { ok, spent: true, name: a.name });
+    };
+    if (check) {
+        const dice = E.rollDice(rng, check.adv ? 3 : 2);
+        const best = E.bestTwo(dice);
+        const ok = passes(check, best);
+        const total = best[0] + best[1] + check.mod;
+        s.log = [{ ...check, dice, total, label_ru: a.name + labelName, outcome: ok ? 'success' : 'fail' }, ...s.log].slice(0, 30);
+        detail = '🎲 ' + best.join(' + ') + (check.mod < 0 ? ' − ' : ' + ') + Math.abs(check.mod)
+            + ' = ' + total + ' / ' + check.dc + ' · ' + detail;
+        if (!ok) return finish(false, a.magical ? 'цель сопротивилась' : 'не удалось');
     }
     if (a.magical) {
         const entry = ST.addAbility(t.holder, a.key, { left: a.turns, by: userName, variant: mode, detail: a.options?.[mode]?.[1] });
-        if (!entry) return fail('Эффект не может быть наложен.');
+        if (!entry) return result(state, 'Эффект не может быть наложен.');
         if (t.npc && t.npc !== t.holder) t.npc.statuses = ST.listOf(t.holder).map(x => E.clone(x));
     } else if (a.key === 'escape') {
         ST.remove(s, 'bound');
@@ -146,9 +211,7 @@ export function cast(state, { id, target, option } = {}, { rng = Math.random, us
     } else if (a.check) {
         s.abilityPrep = { kind: a.check, target: t?.name || '', until: turnKey(s) + a.turns };
     }
-    const text = `${a.name}${labelName}: сработало${a.turns ? ` (${ST.turnLabel(a.turns)})` : ''}.`;
-    s.journal = [...(s.journal || []), { turn: s.turn, time: s.time, text, tone: 'info' }].slice(-80);
-    return result(s, text, { ok: true, spent: true, name: a.name });
+    return finish(true, 'сработало' + (a.turns ? ' (' + ST.turnLabel(a.turns) + ')' : ''));
 }
 
 // Catch obvious attempts without intercepting mere references or out-of-character questions.
@@ -175,4 +238,15 @@ export function parseCast(text) {
     const rule = Object.entries(RULES).find(([key, r]) => normalize(key) === normalize(id) || normalize(r.name) === normalize(id));
     const option = rule && Object.entries(rule[1].options || {}).find(([k, [title]]) => normalize(k) === normalize(value) || normalize(title) === normalize(value));
     return { id, target, option: option?.[0] ?? value };
+}
+
+/** Preselect only an unambiguous target or the explicitly selected combat target. */
+export function targetChoices(state, ability) {
+    if (!ability.magical && !ability.target) return { rows: [], selected: '' };
+    const people = targets(state);
+    const rows = people.map(x => ({ value: x.name, label: x.name, holder: x.holder }));
+    if (ability.key === 'aid') rows.unshift({ value: 'self', label: 'Себя', holder: state });
+    const possible = rows.filter(x => ability.key !== 'aid' || ST.has(x.holder, 'bleeding'));
+    const selected = possible.length === 1 ? possible[0] : possible.find(x => x.value === state.enc?.target);
+    return { rows, selected: selected?.value || '' };
 }

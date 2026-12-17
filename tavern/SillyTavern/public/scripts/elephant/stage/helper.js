@@ -1,3 +1,4 @@
+import { visibleText } from './visible.js';
 /* Shared access to SillyTavern and to the cheap "helper" model. */
 
 export const MODULE = 'elephant_stage';
@@ -107,8 +108,14 @@ export function currentCharacter() {
 export function recentMessages(n = 4, upTo = null) {
     const chat = ctx().chat ?? [];
     const end = upTo === null ? chat.length : upTo + 1;
-    return chat.slice(0, end).filter(m => !m.is_system && m.mes).slice(-n)
-        .map(m => { const t = String(m.mes).replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').trim(); return `${m.name}: ${t.length > 2200 ? '…' + t.slice(-2200) : t}`; }).join('\n\n');
+    const lines = [];
+    for (let i = Math.min(end, chat.length) - 1; i >= 0 && lines.length < n; i--) {
+        const m = chat[i];
+        if (!m || m.is_system) continue;
+        const t = visibleText(m.mes);
+        if (t) lines.push(`${m.name}: ${t.length > 2200 ? '…' + t.slice(-2200) : t}`);
+    }
+    return lines.reverse().join('\n\n');
 }
 
 export function clampWords(text, max) {

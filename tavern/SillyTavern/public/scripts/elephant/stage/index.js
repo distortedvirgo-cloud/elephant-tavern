@@ -820,8 +820,16 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
     imageBusy = controller;
     updateHeader();
     const $mes = $(`#chat .mes[mesid="${mesId}"]`);
-    const label = { pov: '🎥 Рисую сцену твоими глазами…', scene: '🎬 Рисую общий план…', portrait: '🖼️ Рисую портрет…' }[mode] || '🎬 Выбираю кадр и рисую…';
-    const $pending = $(`<div class="et-img-pending"><div class="et-shimmer"></div><span>${label}</span><button class="et-x" title="Отмена">✕</button></div>`);
+    const chatId = ctx().getCurrentChatId?.();
+    const original = ctx().chat[mesId];
+    const originalText = original?.mes;
+    const swipe = original?.swipe_id;
+    const checkTarget = () => {
+        if (controller.signal.aborted || ctx().getCurrentChatId?.() !== chatId || !original || ctx().chat[mesId] !== original || original.mes !== originalText || original.swipe_id !== swipe) {
+            throw new DOMException('aborted', 'AbortError');
+        }
+    };
+    const $pending = $('<div class="et-img-pending"><div class="et-shimmer"></div><span role="status">Подбираю кадр…</span><button class="et-x" aria-label="Отменить генерацию">✕</button></div>');
     $pending.find('.et-x').on('click', () => controller.abort());
     $mes.find('.mes_block').append($pending);
     const chatEl = document.getElementById('chat');
@@ -834,10 +842,15 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
         const built = await buildPrompt({ ...s, ...im, dna: s.dna, dnaTag: s.dnaTag, personaLook: s.personaLook, helperProfile: s.helperProfile, allowMainModel: s.allowMainModel }, mode, mesId);
         const prompt = built.prompt;
         mode = built.mode; // "auto" resolves to pov or scene here
-        if (controller.signal.aborted) throw new DOMException('aborted', 'AbortError');
+        checkTarget();
+        const shot = { portrait: 'портрет', duo: 'кадр вдвоём', scene: 'общий план', pov: 'от первого лица' };
+        $pending.find('span').text('Рисую · ' + shot[mode]);
         const size = im.size === 'auto' ? (mode === 'portrait' ? 'portrait' : 'landscape') : im.size;
         const result = await generateImage({ ...im, size }, prompt, mode, controller.signal);
-        const url = await attachToMessage(mesId, result.base64, result.prompt, mode);
+        checkTarget();
+        $pending.find('span').text('Сохраняю иллюстрацию…');
+        const url = await attachToMessage(mesId, result.base64, result.prompt, mode, checkTarget);
+        checkTarget();
         if (data) {
             data.lastImageAt = mesId;
             data.imageCount = (data.imageCount ?? 0) + 1;

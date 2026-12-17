@@ -152,3 +152,32 @@ test('manual receipt writes exactly one character-labelled line and saves, witho
     assert.equal(A.apparentCast('Я гипнотизирую стражника.'), true);
     assert.equal(A.apparentCast('I cast a glance at her.'), false);
 });
+
+test('quick menu preselects only a single target or an encounter selection', () => {
+    const s = make();
+    const ability = key => A.choices(s).find(x => x.key === key);
+    assert.equal(A.targetChoices(s, ability('aim')).selected, 'Мара');
+    s.npcs.oleg.present = true;
+    assert.equal(A.targetChoices(s, ability('aim')).selected, '');
+    const duel = X.startEncounter(s, { kind: 'combat', partner: 'Олег' });
+    assert.equal(A.targetChoices(duel, ability('aim')).selected, 'Олег');
+    assert.equal(A.targetChoices(s, ability('guard')).rows.length, 0);
+    ST.add(s, 'bleeding');
+    assert.equal(A.targetChoices(s, ability('aid')).selected, 'self');
+    ST.add(s.npcs.mara, 'bleeding');
+    assert.equal(A.targetChoices(s, ability('aid')).selected, '');
+});
+
+test('one visible choice per effect, preserving learned names and aliases', () => {
+    const s = learn(make(), 'guard');
+    s.abilityWorld = A.worldRules({ magic: false, offers: ['guard', 'aim', 'escape', 'aid', 'distract']
+        .map((key, i) => ({ key, name: 'Приём ' + i })) }, '');
+    const list = A.choices(s);
+    assert.equal(list.length, 5);
+    assert.equal(list.find(x => x.key === 'guard').id, 'guard');
+    const next = learn(s, 'world-2');
+    assert.equal(A.learned(next, 'Точный удар').id, 'world-2');
+    assert.equal(A.learned(next, 'Приём 1').id, 'world-2');
+    assert.equal(A.learned(next, 'aim').id, 'world-2');
+    assert.equal(A.learned(next, 'escape'), null);
+});
