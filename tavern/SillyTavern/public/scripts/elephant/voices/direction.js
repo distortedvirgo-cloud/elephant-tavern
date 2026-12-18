@@ -24,8 +24,10 @@ export function cleanDirection(raw, source) {
     if (!raw || typeof raw !== 'object') return null;
     const cast = Array.isArray(raw.cast) ? raw.cast.slice(0, 60).map(name =>
         typeof name === 'string' && /^[\p{L}\p{M}\p{N} .’'_-]{1,48}$/u.test(name) ? name.trim() : '') : [];
-    const beat = Number.isInteger(raw.beat) && raw.beat >= 1 && raw.beat <= 60 ? raw.beat : 0;
-    const fx = ['whisper','shout','signal','thought','reveal','fear','warm'].includes(raw.fx) ? raw.fx : '';
+    const index = typeof raw.beat === 'string' && /^\d{1,2}$/.test(raw.beat.trim()) ? Number(raw.beat) : raw.beat;
+    const beat = Number.isInteger(index) && index >= 1 && index <= 60 ? index : 0;
+    const effect = typeof raw.fx === 'string' ? raw.fx.trim().toLowerCase() : '';
+    const fx = ['whisper','shout','signal','thought','reveal','fear','warm'].includes(effect) ? effect : '';
     const art = typeof raw.art === 'string' && raw.art.length <= 1800 ? raw.art : '';
     return { hash: hashText(source), cast, beat, fx, art, objects: sceneObjects(raw.objects, source), overlay: raw.overlay === true };
 }
@@ -39,8 +41,14 @@ const numeric = /^-?\d{1,3}(?:\.\d{1,3})?%?$/;
 
 export function graphic(xml) {
     if (!xml || xml.length > 1800 || /[&!?]|\b(?:src|href)\s*=/i.test(xml)) return null;
+    xml = xml.trim().replace(/^```(?:html|xml|svg)?\s*([\s\S]*?)\s*```$/i, '$1');
     const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
     if (!['svg','div'].includes(root.nodeName) || root.querySelectorAll('*').length > 45) return null;
+    // Some models close the SVG after the text slot. Keep chat text in HTML.
+    const misplaced = root.querySelector(':scope > svg > slot');
+    if (root.nodeName === 'div' && misplaced && !root.querySelector(':scope > slot')) {
+        misplaced.parentNode.after(misplaced);
+    }
     let shapes = 0;
     let slot = false;
     function build(node, depth, svg) {
@@ -65,6 +73,8 @@ export function graphic(xml) {
                 el.classList.add('et-art-' + value);
                 if (value === 'draw' && tag === 'path') el.setAttribute('pathLength', '1');
             } else if (['fill','stroke','color'].includes(name) && paint.test(value)) el.setAttribute(name, value);
+            else if (svg && name === 'stroke-linecap' && ['round','square','butt'].includes(value)) el.setAttribute(name, value);
+            else if (svg && name === 'stroke-linejoin' && ['round','bevel','miter'].includes(value)) el.setAttribute(name, value);
             else if (['x','y','x1','y1','x2','y2','cx','cy','r','rx','ry','width','height','stroke-width','opacity'].includes(name) && numeric.test(value)) el.setAttribute(name, value);
             else if (['d','points','stroke-dasharray'].includes(name) && /^[MmZzLlHhVvCcSsQqTtAa0-9., +\-]+$/.test(value)) el.setAttribute(name, value);
             else if (name === 'style') {

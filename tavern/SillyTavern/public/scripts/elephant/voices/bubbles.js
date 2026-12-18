@@ -24,7 +24,12 @@ function reveal(entries) {
         if (!info || (!item.isIntersecting && block.isConnected)) continue;
         observer.unobserve(block);
         pendingFx.delete(block);
-        if (!block.isConnected || played.get(info.message) === info.id) continue;
+        if (!block.isConnected) continue;
+        if (info.art) {
+            block.classList.add('et-live-art');
+            continue;
+        }
+        if (played.get(info.message) === info.id) continue;
         block.classList.add('et-live-beat');
         played.set(info.message, info.id);
     }
@@ -221,7 +226,6 @@ function decorate(root, m, c, live) {
             i++;
             if (beat && beat.index === i - 1) block.dataset.beat = beat.fx;
             if (!art || direction?.beat !== i || !aligned || !direction.art) continue;
-            if (animate) block.classList.add('et-live-art');
             const picture = graphic(direction.art);
             if (!picture) continue;
             if (!direction.overlay) {
@@ -229,6 +233,10 @@ function decorate(root, m, c, live) {
                 frame.className = 'et-illustration';
                 frame.setAttribute('aria-hidden', 'true');
                 frame.append(picture);
+                if (animate && observer) {
+                    pendingFx.set(frame, { art: true });
+                    observer.observe(frame);
+                } else if (animate) frame.classList.add('et-live-art');
                 const slot = picture.querySelector('.et-line-slot');
                 if (slot) {
                     frame.removeAttribute('aria-hidden');

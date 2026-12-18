@@ -78,3 +78,12 @@ test('visible discovery is distinct from accusation, failed check, suspicion or 
     assert.equal(checkedProof({...ok,label_ru:'Осмотреть дом'}, quote, quote), '');
     assert.equal(lieLine([quote,quote], quote), -1);
 });
+
+test('helper beat accepts decimal strings and normalized effect names only', () => {
+    const plan = cleanDirection({ beat: ' 2 ', fx: ' Signal ' }, 'A\nB');
+    assert.equal(plan.beat, 2);
+    assert.equal(plan.fx, 'signal');
+    for (const beat of [true, ['1'], '1e1', '61', '1.2']) {
+        assert.equal(cleanDirection({ beat }, 'A').beat, 0);
+    }
+});
