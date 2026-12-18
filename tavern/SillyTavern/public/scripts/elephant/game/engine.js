@@ -1973,6 +1973,7 @@ export function narratorBlock(state0, {
     if (cond) lines.push(`${cond} Show conditions through observable effects. Silence can be the entire response from a character.`);
     const extra = P.render('narrator_extra', { user: userName }).trim();
     if (extra) lines.push(extra);
+    lines.push(P.render('lie_reveal'));
     lines.push(P.render('narrator_output'));
     return lines.filter(Boolean).join('\n');
 }

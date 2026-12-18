@@ -1,3 +1,4 @@
+import { lieLine } from './lie.js';
 import { chooseBeat } from './beats.js';
 import { updateObjects, clearObjects } from './objects.js';
 import { ctx } from '../stage/helper.js';
@@ -158,7 +159,7 @@ function decorate(root, m, c, live) {
     const snap = m.extra?.elephant_game;
     const raw = snap?.direction ?? m.extra?.etDirection;
     const direction = raw?.hash === hashText(source) ? cleanDirection(raw, source) : null;
-    const signature = JSON.stringify([enabled, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.state?.turn]);
+    const signature = JSON.stringify([enabled, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.exposed, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
     if (intact && old.signature === signature && !live) {
         if (old.beat && m === c.chat.at(-1) && root.classList.contains('et-animated') && !document.body.matches('.et-generating,.em-tr-veil')) {
@@ -185,7 +186,9 @@ function decorate(root, m, c, live) {
     const match = rows.length === orig.length;
     const cast = direction?.cast.length === rows.length ? direction.cast : [];
     const aligned = match || cast.length > 0;
-    const beat = art && chooseBeat(rows.map(row => row.textContent), direction, aligned);
+    const texts = rows.map(row => row.textContent);
+    const exposed = art ? lieLine(texts, snap?.exposed?.hash === hashText(source) ? snap.exposed.proof : "") : -1;
+    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' } : art && chooseBeat(texts, direction, aligned);
     const blocks = [];
     const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
     const motion = art && !matchMedia('(prefers-reduced-motion: reduce)').matches;

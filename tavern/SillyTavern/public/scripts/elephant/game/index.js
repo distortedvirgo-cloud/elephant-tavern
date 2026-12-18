@@ -1,3 +1,5 @@
+import { hashText as replyHash } from '../memory/translate.js';
+import { checkedProof } from '../voices/lie.js';
 import { pacePrompt } from './tempo.js';
 import { cleanDirection, directionPrompt, readReport } from '../voices/direction.js';
 import { clearSign, rollSign, showSign, spellSign, storySign } from './flourish.js';
@@ -485,7 +487,9 @@ async function onReply(mesId, reportReady) {
     if (!candidate || opening) delete state.dismissedEncounter;
     if (opening) state = X.startEncounter(state, opening);
     journal(state, notes);
-    writeSnapshot(mesId, { state, notes, events, direction: cleanDirection(report?.direction, reply) });
+    const check = ui === mesId - 1 ? c.chat[ui]?.extra?.elephant_game?.record : null;
+    const exposed = checkedProof(check, report?.lie_evidence, visibleReply);
+    writeSnapshot(mesId, { state, notes, events, exposed: exposed ? { proof: exposed, hash: replyHash(reply) } : null, direction: cleanDirection(report?.direction, reply) });
     reportReady();
     await c.saveChat();
     // Toasts, banners and the HUD change land with the (translated) text, not before it.

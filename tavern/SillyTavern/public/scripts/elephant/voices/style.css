@@ -120,3 +120,13 @@ dialog.et-object-sheet {
 @keyframes et-tremor {20%{transform:translate(-1.6px,1px)}50%{transform:translate(1.7px,-1px)}80%{transform:translate(-.6px,-1px)}}
 @keyframes et-impact {10%{transform:scale(1.035) translateX(-3px)}22%,50%{transform:translateX(4px)}34%,64%{transform:translateX(-3px)}80%{transform:translateX(1px)}}
 @keyframes et-light {25%{filter:brightness(1.4)}}
+#chat .mes.et-separated [data-beat=exposed] {--tone:#ffa653}
+#chat .et-separated [data-beat=exposed]::after {
+    content:"◇  Ложь раскрыта"; display:block; width:fit-content; color:#ffcb90;
+    font:600 13px/1.5 var(--et-interface-font,system-ui); margin-top:7px;
+    border-top:1px solid #ffa65370; padding-top:4px;
+}
+@media (prefers-reduced-motion:no-preference) {
+    .et-live-beat[data-beat=exposed] > p {animation:et-signal .45s ease-out 2}
+    .et-live-beat[data-beat=exposed]::after {animation:et-rise .6s .35s both}
+}

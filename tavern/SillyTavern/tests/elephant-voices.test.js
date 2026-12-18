@@ -64,3 +64,17 @@ test('voice emphasis still works with absent or shifted helper metadata', () => 
     assert.deepEqual(chooseBeat(['«Привет!»'], {beat:1,fx:'warm'}, true), {index:0, fx:'warm'});
     assert.equal(chooseBeat(['«Привет!»']), null);
 });
+
+import { checkedProof, lieLine } from '../public/scripts/elephant/voices/lie.js';
+
+test('visible discovery is distinct from accusation, failed check, suspicion or honest mistake', () => {
+    for (const t of ['«Ты понимаешь, что она лжёт.»', 'Он отвёл глаза.', 'Она солгала, но ты не заметил.', 'Ты понял, что он не лгал.', 'Ты думаешь, что он лжёт?', 'You suspect she lied.']) assert.equal(lieLine([t]), -1, t);
+    for (const t of ['Ты понимаешь, что она лжёт.', 'You realize she lied.', 'Олег выдыхает: «Да. Я соврал.»']) assert.equal(lieLine(['...',t]), 1, t);
+    const ok = { skill:'insight', outcome:'success', label_ru:'Распознать ложь' };
+    const quote = 'На записи видно, как она берёт ключ.';
+    assert.equal(checkedProof(ok, quote, quote), quote);
+    assert.equal(checkedProof(ok, quote, 'В комнате темно.'), '');
+    assert.equal(checkedProof({...ok,outcome:'fail'}, quote, quote), '');
+    assert.equal(checkedProof({...ok,label_ru:'Осмотреть дом'}, quote, quote), '');
+    assert.equal(lieLine([quote,quote], quote), -1);
+});
