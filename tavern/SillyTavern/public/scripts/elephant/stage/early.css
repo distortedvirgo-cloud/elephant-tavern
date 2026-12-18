@@ -894,3 +894,25 @@ body.et-shell .mes .et-cost { margin-top: 6px; font-size: 11px; color: var(--et-
 @media (prefers-reduced-motion: reduce) {
     .et-sheet.et-menu-sheet, .et-menu-sheet * { transition: none; }
 }
+
+body:is([data-et-light=outside],[data-et-light=inside]) #et-backdrop::after {
+    content:""; position:absolute; inset:0; pointer-events:none; opacity:var(--et-light-level,1);
+    background:var(--et-rim,linear-gradient(transparent,transparent)),var(--et-hour,transparent);
+}
+body[data-et-time=night] {--et-hour:linear-gradient(145deg,#172e645e,#130f2f47)}
+body[data-et-time=dusk] {--et-hour:linear-gradient(18deg,#c652393d,transparent 65%)}
+body[data-et-time=dawn] {--et-hour:linear-gradient(165deg,#ffc98b44,transparent 60%)}
+body:is([data-et-mood=tension],[data-et-mood=combat]) {--et-rim:radial-gradient(ellipse,transparent 55%,#c4314266)}
+body[data-et-mood=mystery] {--et-rim:radial-gradient(ellipse at 70% 10%,#9d75ff38,transparent 55%)}
+body[data-et-light=outside]:is([data-et-weather=rain],[data-et-weather=storm]) #et-backdrop::before {
+    content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+    opacity:var(--et-light-level,1); mask-image:linear-gradient(90deg,black,transparent 22% 78%,black);
+    background:radial-gradient(ellipse 3px 6px at 17px 30px,#e6f4ff77,transparent) 0 0/71px 105px,
+        radial-gradient(ellipse 2px 4px at 7px 9px,#e6f4ff66,transparent) 0 0/47px 89px;
+}
+@media (prefers-reduced-motion:no-preference) {
+    body[data-et-light=outside] #et-backdrop::before {animation:et-trickle 9s linear infinite}
+    body:is([data-et-mood=tension],[data-et-mood=combat]) #et-backdrop::after {animation:et-danger 4s ease-in-out 3}
+}
+@keyframes et-trickle {to{background-position:0 105px,0 178px}}
+@keyframes et-danger {50%{opacity:calc(var(--et-light-level,1)*.35)}}

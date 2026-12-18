@@ -1,6 +1,15 @@
+import { visibleText } from '../stage/visible.js';
 import { sceneObjects } from './objects.js';
 import { hashText } from '../memory/translate.js';
 import { render } from '../game/prompts.js';
+
+// The ordinal is presentation metadata, never part of stored chat or proof quotes.
+export function numberedLines(source, limit = 9000) {
+    let count = 0;
+    const visible = visibleText(source.replace(/<br\s*\/?>/gi,'\n').replace(/([^\s])(?=<!--\s*actor\b)/gi,'$1\n'));
+    const numbered = visible.split(/\r?\n/).map(line => !line.trim() || /^\s*\[\s*🕐/u.test(line) ? line : '[' + (++count) + '] ' + line).join('\n');
+    return count <= 60 && numbered.length <= limit ? numbered : visible;
+}
 
 export function directionPrompt(settings) {
     const voices = settings?.separateVoices !== false;
@@ -15,6 +24,10 @@ export function directionPrompt(settings) {
 // Only accept a prefix that parses as a complete object before the final field.
 export function readReport(text, parse) {
     const report = parse(text);
+    if (report?.direction && typeof report.direction === 'object') {
+        // Some providers close direction one brace early. Keep nested fields authoritative.
+        for (const field of ['objects','art']) if (report[field] != null) report.direction[field] ??= report[field];
+    }
     if (report || typeof text !== 'string') return report;
     const tail = text.match(/,\s*"direction"\s*:\s*\{/);
     return tail ? parse(text.slice(0, tail.index) + '}') : null;
@@ -27,9 +40,11 @@ export function cleanDirection(raw, source) {
     const index = typeof raw.beat === 'string' && /^\d{1,2}$/.test(raw.beat.trim()) ? Number(raw.beat) : raw.beat;
     const beat = Number.isInteger(index) && index >= 1 && index <= 60 ? index : 0;
     const effect = typeof raw.fx === 'string' ? raw.fx.trim().toLowerCase() : '';
-    const fx = ['whisper','shout','signal','thought','reveal','fear','warm'].includes(effect) ? effect : '';
+    const fx = ['whisper','shout','signal','thought','reveal','fear','warm','cold','hypnosis','stammer','memory'].includes(effect) ? effect : '';
     const art = typeof raw.art === 'string' && raw.art.length <= 1800 ? raw.art : '';
-    return { hash: hashText(source), cast, beat, fx, art, objects: sceneObjects(raw.objects, source), overlay: raw.overlay === true };
+    const focus = typeof raw.focus === 'string' && raw.focus.length <= 48 && source.includes(raw.focus) ? raw.focus.trim() : '';
+    const impact = ['glass','strike','venom','freeze','blackout'].includes(raw.impact) ? raw.impact : '';
+    return { hash: hashText(source), focus, impact, cast, beat, fx, art, objects: sceneObjects(raw.objects, source), overlay: raw.overlay === true };
 }
 
 // Graphics are rebuilt from a small XML vocabulary. No parsed element, stylesheet,

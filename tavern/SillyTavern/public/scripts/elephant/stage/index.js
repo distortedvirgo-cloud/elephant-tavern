@@ -10,7 +10,7 @@
  *
  * Only SillyTavern.getContext() and a couple of stable utils are used.
  */
-import { cleanDirection, directionPrompt, readReport } from '../voices/direction.js';
+import { cleanDirection, directionPrompt, numberedLines, readReport } from '../voices/direction.js';
 import { MODULE, ctx, toast, log, listProfiles, helperProfileId, hasHelper, callHelper, loadHelperModels, memoryState, currentCharacter, haptic, inApp, whenRevealed } from './helper.js';
 import { Effects, AMBIENT_PRESETS } from './effects.js';
 import { MOODS, MOOD_IDS, heuristicScene, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
@@ -587,6 +587,8 @@ function applyScene(next, { events = true } = {}) {
     document.body.dataset.etMood = moodId;
     document.body.dataset.etTime = scene.time;
     document.body.dataset.etWeather = scene.weather;
+    document.body.dataset.etLight = s.effects && s.intensity > 0 ? (scene.indoor ? 'inside' : 'outside') : 'off';
+    document.body.style.setProperty('--et-light-level', String(Math.min(1, s.intensity)));
     try { globalThis.ElephantApp?.setBarColor(m.bgA); } catch { /* */ }
 
     if (s.effects) {
@@ -637,6 +639,7 @@ function playEvents(list, mesId = null) {
         if (played.has(ev)) continue;
         played.add(ev);
         SND.play(ev);
+        if (document.querySelector('.et-cue')) continue;
         switch (ev) {
             case 'hit': shake(); flash('rgba(255,40,40,.28)'); effects.burst('sparks'); if (s.haptics) haptic('hit'); break;
             case 'blood': effects.burst('blood'); flash('rgba(140,0,0,.25)', 400); break;
@@ -733,7 +736,7 @@ async function readScene(mesId, { force = false } = {}) {
             const swipe = msg.swipe_id;
             const instructions = directionPrompt(s);
             const out = await callHelper(s, 'You are a precise scene classifier. Output only JSON.',
-                scenePrompt({ message: String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true });
+                scenePrompt({ message: s.separateVoices !== false ? numberedLines(String(msg.mes).slice(0, 4000), 4000) : String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true });
             const parsed = readReport(out, parseSceneJson);
             await whenRevealed();
             if (ctx().chat?.[mesId] !== msg || msg.mes !== original || msg.swipe_id !== swipe) return;
@@ -1051,6 +1054,7 @@ function onSettingChanged(key) {
     }
     if (key === 'effects' || key === 'intensity') {
         effects.setEnabled(s.effects);
+        if (!s.effects) document.body.dataset.etLight = 'off';
         if (s.effects) { effects.layers = []; applyScene(scene, { events: false }); }
     }
     if (['sound', 'soundVol', 'soundAmbient'].includes(key)) { SND.configure({ on: s.sound, vol: s.soundVol, amb: s.soundAmbient }); if (key === 'soundVol' || key === 'sound') { SND.unlock(); SND.play('hit'); } }

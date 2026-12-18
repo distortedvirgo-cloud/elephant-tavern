@@ -31,6 +31,7 @@ export function storySign(notes, from, to) {
 
 let active;
 export function clearSign() {
+    document.querySelector('.et-cue')?.remove();
     active?.remove();
     active = null;
 }

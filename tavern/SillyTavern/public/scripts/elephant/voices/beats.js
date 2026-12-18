@@ -1,5 +1,9 @@
 // Display text only. Never infer private feelings from the game snapshot.
 const cues = [
+    ['memory', /в памяти всплыл|перед глазами промелькнуло прошлое|a memory resurfaced/iu],
+    ['hypnosis', /гипнотическ(?:ий|им) голос|hypnotic voice/iu],
+    ['cold', /ледяным тоном|холодным голосом|icy tone/iu],
+    ['stammer', /(?:^|[«“" ])(\p{L})-\1-\1/iu],
     ['shout', /!!|[!?]![!?]?|(?:^|[^\p{L}])(?:закричал|крикнул|заорал|выкрикнул|рявкнул|вскрикнул|прокричал|кричит|орёт|shouts?|shouted|screams?|screamed|yelled)/iu],
     ['fear', /дрожащим голосом|голос (?:дрогнул|задрожал|сорвался)|запинаясь|застыл[аи]? от ужаса|в ужасе|в панике|voice (?:shook|trembled)|stammered|terrified/iu],
     ['whisper', /ш[её]пот|шепнул|шептал|шепчет|вполголоса|едва слышно|whisper|under (?:her|his|their) breath/iu],
@@ -18,7 +22,7 @@ export function chooseBeat(texts, direction, aligned) {
         if (hit < 0) continue;
         const speech = t => /^[«“"—–-]/u.test(t || '');
         // A speech tag often stands in a paragraph before the spoken words.
-        const next = ['whisper','fear','shout','thought'].includes(fx) && !/[«“"]/.test(lines[hit]) && speech(lines[hit+1]);
+        const next = ['whisper','fear','shout','thought','stammer','hypnosis','cold'].includes(fx) && !/[«“"]/.test(lines[hit]) && speech(lines[hit+1]);
         return { index: next ? hit + 1 : hit, fx };
     }
     if (direction?.fx && lines.length === 1) return { index: 0, fx: direction.fx };

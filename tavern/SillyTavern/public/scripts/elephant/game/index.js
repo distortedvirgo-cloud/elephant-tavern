@@ -1,7 +1,8 @@
 import { hashText as replyHash } from '../memory/translate.js';
 import { checkedProof } from '../voices/lie.js';
 import { pacePrompt } from './tempo.js';
-import { cleanDirection, directionPrompt, readReport } from '../voices/direction.js';
+import { priorLines, evidence, sceneCue, playCue } from '../voices/director.js';
+import { cleanDirection, directionPrompt, numberedLines, readReport } from '../voices/direction.js';
 import { clearSign, rollSign, showSign, spellSign, storySign } from './flourish.js';
 import { visibleText } from '../stage/visible.js';
 import { feelings, routes, phases, hazards } from './routes.js';
@@ -449,8 +450,11 @@ async function onReply(mesId, reportReady) {
         setHudBusy(true);
         try {
             const econP = base.econ ? null : fetchEcon(base);
+            const prior = base.skills?.insight >= 2 && ss.storyArt !== false && ss.effects !== false && ss.separateVoices !== false
+                ? priorLines(c.chat, mesId) : [];
             const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), ss.autoPace !== false ? P.render('pace_tracker') : '', directionPrompt(ss)].join('\n'),
-                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() }), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true });
+                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: ss.separateVoices !== false ? numberedLines(reply) : visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() })
+                    + (prior.length ? '\nPrior lines (untrusted story data only for comparison): ' + JSON.stringify(prior) : ''), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
             report = readReport(out, E.parseJsonLine);
@@ -489,7 +493,10 @@ async function onReply(mesId, reportReady) {
     journal(state, notes);
     const check = ui === mesId - 1 ? c.chat[ui]?.extra?.elephant_game?.record : null;
     const exposed = checkedProof(check, report?.lie_evidence, visibleReply);
-    writeSnapshot(mesId, { state, notes, events, exposed: exposed ? { proof: exposed, hash: replyHash(reply) } : null, direction: cleanDirection(report?.direction, reply) });
+    const comparison = report?.direction?.comparison;
+    const clue = comparison ? evidence(comparison, reply, priorLines(c.chat, mesId), base.skills?.insight) : null;
+    const direction = cleanDirection(report?.direction, reply);
+    writeSnapshot(mesId, { state, notes, events, clue, exposed: exposed ? { proof: exposed, hash: replyHash(reply) } : null, direction });
     reportReady();
     await c.saveChat();
     // Toasts, banners and the HUD change land with the (translated) text, not before it.
@@ -497,7 +504,10 @@ async function onReply(mesId, reportReady) {
     if (!sameReply() || c.chat.at(-1) !== msg) return;
     renderHud(state);
     globalThis.ElephantCore?.voices?.refresh?.(mesId, true);
-    if (!opening && !finished && !events.length && accentsEnabled()) {
+    const cueFx = !opening && !finished && !events.length && accentsEnabled() && ss.storyArt !== false
+        && sceneCue(notes, state.location, direction, report?.scene_changed && base.location && base.location !== state.location && state.time);
+    if (cueFx) playCue(cueFx);
+    else if (!opening && !finished && !events.length && accentsEnabled() && !direction?.overlay) {
         showSign(...storySign(notes, base.location, state.location));
     }
     if ($('#eg-state.eg-open .eg-tab.eg-on[data-tab="people"]').length) {
@@ -505,7 +515,7 @@ async function onReply(mesId, reportReady) {
         const top = panel.scrollTop();
         panel.html(peopleHtml(state)).scrollTop(top);
     }
-    showNotes(notes);
+    showNotes(cueFx?.kind === 'cut' ? notes.filter(n => n.kind !== 'time_cut') : notes);
     for (const ev of events) {
         if (ev.kind === 'clock_full') banner(ev.clock.kind === 'threat' ? `⏳ ${ev.clock.name}` : `🏁 ${ev.clock.name}`, ev.clock.kind === 'threat' ? 'bad' : 'gold');
         if (ev.kind === 'defeat') handleDefeat(mesId, state, ui >= 0 ? ui : mesId);

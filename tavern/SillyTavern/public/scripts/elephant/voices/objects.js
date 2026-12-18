@@ -2,6 +2,7 @@ import { hashText } from '../memory/translate.js';
 import { visibleText } from '../stage/visible.js';
 import { ctx } from '../stage/helper.js';
 
+const kinds = new Map(Object.entries({ message:'✉  Сообщение', letter:'✎  Письмо', notice:'◆  Объявление', seal:'✧  Печать', terminal:'⌁  Терминал', puzzle:'◇  Загадка' }));
 const label = (value, limit) => typeof value === 'string' && value.length <= limit
     && /^[\p{L}\p{M}\d][\p{L}\p{M}\d ’'«»,.?!:—–-]*$/u.test(value.trim()) ? value.trim() : '';
 
@@ -21,7 +22,10 @@ export function sceneObjects(raw, source) {
         const name = label(item?.name, 48);
         if (!name || objectIndex(text, quote) < 0) continue;
         const actions = Array.isArray(item.actions) ? item.actions.slice(0, 4).map(a => label(a, 96)).filter(Boolean) : [];
-        found.set(quote.toLowerCase(), { quote, name, actions: [...new Set(actions)].slice(0, 3) });
+        const kind = kinds.has(item.kind) ? item.kind : '';
+        const excerpt = kind && typeof item.excerpt === 'string' && item.excerpt.length >= 10 && item.excerpt.length <= 180
+            && text.includes(item.excerpt) ? item.excerpt : '';
+        found.set(quote.toLowerCase(), { quote, name, kind, excerpt, actions: [...new Set(actions)].slice(0, 3) });
         if (found.size === 3) break;
     }
     return [...found.values()];
@@ -38,6 +42,7 @@ export function clearObjects(root) {
 }
 
 function choose(item, owner) {
+    if (owner.dialog?.open) return;
     if (owner !== active || !owner.current()) return;
     const dialog = document.createElement('dialog');
     owner.dialog = dialog;
@@ -46,6 +51,12 @@ function choose(item, owner) {
     const title = document.createElement('strong');
     title.textContent = item.name;
     dialog.append(title);
+    if (item.kind) {
+        dialog.dataset.prop = item.kind;
+        const body = document.createElement('p');
+        body.textContent = item.excerpt || item.name;
+        dialog.append(body);
+    }
     function button(text, fn) {
         const el = document.createElement('button');
         el.type = 'button';
@@ -79,6 +90,13 @@ function mark(root, item, owner) {
     button.className = 'et-object';
     button.setAttribute('aria-label', 'Действия · ' + item.name);
     button.onclick = event => { event.stopPropagation(); choose(item, owner); };
+    if (item.kind) {
+        button.dataset.prop = item.kind;
+        button.textContent = kinds.get(item.kind) + '  ·  ' + item.name;
+        button.title = item.name;
+        owner.bar.append(button);
+        return;
+    }
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node; (node = walker.nextNode());) {
         if (node.parentElement.closest('button,a,pre,code,script,style,textarea,.eg-tracker-hidden,.et-speaker,[aria-hidden=true]')) continue;

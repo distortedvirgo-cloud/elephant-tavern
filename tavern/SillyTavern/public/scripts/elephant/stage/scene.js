@@ -204,6 +204,9 @@ export function parseSceneJson(text) {
             changed: Boolean(o.changed),
             source: 'llm',
         };
+        if (o.direction && typeof o.direction === 'object') {
+            for (const field of ['objects','art']) if (o[field] != null) o.direction[field] ??= o[field];
+        }
         if (o.direction) Object.defineProperty(scene, 'direction', { value: o.direction });
         return scene;
     } catch {

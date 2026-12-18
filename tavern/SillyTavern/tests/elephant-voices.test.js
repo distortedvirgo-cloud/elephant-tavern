@@ -87,3 +87,52 @@ test('helper beat accepts decimal strings and normalized effect names only', () 
         assert.equal(cleanDirection({ beat }, 'A').beat, 0);
     }
 });
+
+import { evidence, priorLines, relation, sceneCue, shownQuote } from '../public/scripts/elephant/voices/director.js';
+
+test('insight compares visible dialogue only, without private or OOC lines', () => {
+    const pair = { before:'I have never been here.', now:'I live here every winter.' };
+    const chat = [{mes:'<think>"Private words here"</think> «I have never been here.»'},
+        {is_user:true, mes:'"Player words here"'}, {mes:'OOC: "Spoiler goes here"'}];
+    const lines = priorLines(chat, chat.length);
+    assert.deepEqual(lines, [pair.before]);
+    assert.deepEqual(evidence(pair, '«I live here every winter.»', lines, 2), pair);
+    assert.equal(evidence(pair, pair.now, lines, 2), null);
+    assert.equal(evidence(pair, '"I live here every winter."', lines, 1), null);
+    assert.equal(evidence(pair, '"I live here every winter."', [], 3), null);
+    const m = {mes:pair.before, extra:{display_text:'«Я здесь впервые.»'}};
+    assert.equal(shownQuote(m,pair.before), 'Я здесь впервые.');
+    m.extra.display_text += '\n«Вторая реплика.»';
+    assert.equal(shownQuote(m,pair.before), '');
+});
+
+test('one cinematic cue per reply, using actual clock and NPC deltas', () => {
+    const cut = { kind:'time_cut', minutes:185, time:'2026-01-02T03:45' };
+    assert.deepEqual(sceneCue([cut], 'Крыша', {impact:'glass'}), {kind:'cut', title:'Спустя 3 ч 5 мин',detail:'03:45 · Крыша'});
+    assert.equal(sceneCue([], '', {impact:'unknown'}), null);
+    assert.equal(sceneCue([], '', {impact:'strike'}).kind, 'strike');
+    const notes = [{kind:'rel',name:'Мира',trust:-4}];
+    assert.equal(relation(notes,'Лев'), undefined);
+    assert.equal(relation(notes,'Мира')[1], 'Доверие снизилось');
+});
+
+test('scene prop excerpts require a literal public quote', () => {
+    const item = {quote:'терминал', name:'Пульт', kind:'terminal', excerpt:'Введите пароль'};
+    assert.equal(sceneObjects([item], 'терминал <think>Введите пароль</think>')[0].excerpt, '');
+    assert.equal(sceneObjects([item], 'терминал «Введите пароль»')[0].excerpt, item.excerpt);
+});
+
+import { numberedLines } from '../public/scripts/elephant/voices/direction.js';
+test('numbering preserves visible breaks and excludes tracker and private drafts', () => {
+    const source = '[🕐 1:15]\n<!--actor Мира-->Hi<br>Silence.\n<think>answer</think>\nЛев: Bye';
+    assert.equal(numberedLines(source), '[🕐 1:15]\n[1] Hi\n[2] Silence.\n\n[3] Лев: Bye');
+    assert.equal(numberedLines('hello',5), 'hello');
+});
+test('recover misplaced helper illustrations, preserve explicit nested fields', () => {
+    const response = JSON.stringify({direction:{cast:['A'],objects:[]},objects:[{}],art:'<svg/>'});
+    for (const parse of [JSON.parse,parseSceneJson]) {
+        const {direction} = readReport(response,parse);
+        assert.equal(direction.art,'<svg/>');
+        assert.deepEqual(direction.objects,[]);
+    }
+});

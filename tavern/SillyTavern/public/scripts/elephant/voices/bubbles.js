@@ -1,3 +1,4 @@
+import { evidence, focusWords, priorLines, relation, shownQuote } from './director.js';
 import { lieLine } from './lie.js';
 import { chooseBeat } from './beats.js';
 import { updateObjects, clearObjects } from './objects.js';
@@ -164,7 +165,12 @@ function decorate(root, m, c, live) {
     const snap = m.extra?.elephant_game;
     const raw = snap?.direction ?? m.extra?.etDirection;
     const direction = raw?.hash === hashText(source) ? cleanDirection(raw, source) : null;
-    const signature = JSON.stringify([enabled, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.exposed, snap?.state?.turn]);
+    const indexInChat = art && direction && snap?.clue ? c.chat.indexOf(m) : -1;
+    const clue = indexInChat > 0 && evidence(snap.clue, source, priorLines(c.chat, indexInChat), snap.state?.skills?.insight);
+    const earlier = clue && c.chat.slice(Math.max(0,indexInChat-10), indexInChat).reverse().find(x => priorLines([x],1).some(t => t.includes(clue.before)));
+    const before = earlier && shownQuote(earlier, clue.before);
+    const now = before && shownQuote(m, clue.now);
+    const signature = JSON.stringify([enabled, before, now, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.exposed, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
     if (intact && old.signature === signature && !live) {
         if (old.beat && m === c.chat.at(-1) && root.classList.contains('et-animated') && !document.body.matches('.et-generating,.em-tr-veil')) {
@@ -197,9 +203,10 @@ function decorate(root, m, c, live) {
     const blocks = [];
     const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
     const motion = art && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const animate = motion && live && seen.get(m) !== turn && c.chat.at(-1) === m;
+    const animate = motion && !document.querySelector('.et-cue') && live && seen.get(m) !== turn && c.chat.at(-1) === m;
     const liveLayer = document.querySelector('.et-scene-art');
     if (liveLayer && liveLayer.dataset.turn !== turn && c.chat.at(-1) === m) liveLayer.remove();
+    let linked = false, pulsed = false;
     const fragment = document.createDocumentFragment();
     let i = 0;
     for (const [index, node] of nodes.entries()) {
@@ -220,7 +227,21 @@ function decorate(root, m, c, live) {
             if (/^[0-9a-f]{6}$/.test(ink)) block.style.setProperty('--voice', '#' + ink);
             if (name) badge(block, name, npc ? chips(npc) : []);
             if (row.querySelector?.('font[color],q') || /^[«"“—]/u.test(row.textContent.trim())) block.classList.add('et-spoken');
-            block.append(row);
+            const bond = animate && name && !pulsed && relation(snap?.notes, name);
+            if (bond) {
+                const header = block.querySelector('.et-speaker');
+                header.dataset.bond = bond[0];
+                header.title = bond[1];
+                pulsed = true;
+            }
+            const word = !linked && now && row.textContent.includes(now) ? now : '';
+            const accent = beat && beat.index === i && exposed < 0 && (direction?.focus && row.textContent.includes(direction.focus)
+                ? direction.focus : ['cold','thought','fear','shout','stammer','hypnosis'].includes(beat.fx)
+                    && row.textContent.match(/([\p{L}-]{3,24})(?=[!…]|[»”"])/u)?.[1]);
+            const prose = word || accent ? row.cloneNode(true) : row;
+            block.append(prose);
+            if (word || accent) focusWords(block, word || accent, word ? 'clue' : beat.fx, word && { before });
+            if (word) linked = true;
             blocks.push(block);
             fragment.append(block);
             i++;
@@ -241,10 +262,10 @@ function decorate(root, m, c, live) {
                 if (slot) {
                     frame.removeAttribute('aria-hidden');
                     frame.classList.add('et-framed');
-                    slot.append(row);
+                    slot.append(prose);
                 }
                 block.append(frame);
-                if (!slot) block.insertBefore(frame, row);
+                if (!slot) block.insertBefore(frame, prose);
             } else if (animate && c.chat.at(-1) === m) {
                 document.querySelector('.et-scene-art')?.remove();
                 const layer = document.createElement('div');
