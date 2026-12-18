@@ -818,7 +818,8 @@ function renderLive() {
     while (live.trans[shown] !== undefined) {
         const t = live.trans[shown];
         const html = typeof c.messageFormatting === 'function' ? c.messageFormatting(t, m?.name, false, false, live.mesId) : escapeHtml(t);
-        $live.append(`<div class="em-live-p">${html}</div>`);
+        const paragraph = $('<div class="em-live-p"></div>').html(html).appendTo($live);
+        globalThis.ElephantCore?.voices?.liveParagraph?.(paragraph[0], live.paras[shown] || t, t);
         shown++;
     }
     $live.attr('data-n', shown);

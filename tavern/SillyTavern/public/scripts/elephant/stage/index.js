@@ -28,6 +28,7 @@ const DEFAULTS = {
     effects: true,
     separateVoices: true,
     autoPace: true,
+    paceStyle: 'balanced',
     sceneObjects: true,
     storyArt: true,
     intensity: 1,

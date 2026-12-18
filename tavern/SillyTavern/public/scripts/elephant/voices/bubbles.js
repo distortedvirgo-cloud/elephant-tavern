@@ -48,6 +48,29 @@ export function identify(text, color, marker, hint, voices) {
 // rich blocks, code, images and interactive elements retain their nodes.
 function pieces(node, voices) {
     if (node.nodeName !== 'P' || node.querySelector('img,button,iframe,code,video,audio,input,details')) return [node];
+    // Markdown can put every line break inside a single <em> or <strong>.
+    // Clone ranges so each line keeps its own nested formatting.
+    const breaks = [...node.querySelectorAll('br')];
+    if (breaks.some(br => br.parentNode !== node)) {
+        const rows = [];
+        const range = document.createRange();
+        range.setStart(node, 0);
+        for (const br of [...breaks, null]) {
+            if (br) range.setEndBefore(br);
+            else range.setEnd(node, node.childNodes.length);
+            const part = node.cloneNode(false);
+            let content = range.cloneContents();
+            for (let parent = range.commonAncestorContainer; parent !== node; parent = parent.parentNode) {
+                const wrapper = parent.cloneNode(false);
+                wrapper.append(content);
+                content = wrapper;
+            }
+            part.append(content);
+            if (part.textContent.trim()) rows.push(...pieces(part, voices));
+            if (br) range.setStartAfter(br);
+        }
+        if (rows.length) return rows;
+    }
     if (!node.querySelector('br,font[color]') && !node.textContent.includes(':')) return [node];
     const parts = [];
     let line = node.cloneNode(false), last = '';
@@ -124,6 +147,7 @@ function decorate(root, m, c, live) {
     const voices = voiceIndex(c.chatMetadata?.elephant_voices, source);
     const npcs = Object.values(snap?.state?.npcs || {});
     for (const npc of npcs) if (npc.name) voices.names.set(key(npc.name), npc.name);
+    if (c.name2 && !c.groupId && valid(c.name2)) voices.names.set(key(c.name2), c.name2);
     const parts = nodes.map(node => pieces(node, voices));
     const rows = parts.flat().filter(n => n.textContent.trim() && !tracker.test(n.textContent)
         && (n.nodeType === 3 || n.nodeName === 'P'));
@@ -207,7 +231,7 @@ export function initBubbles() {
     let scheduled = false;
     function flush() {
         scheduled = false;
-        if (document.body.matches('.et-generating,.em-tr-veil')) return;
+        const busy = document.body.matches('.et-generating,.em-tr-veil');
         const context = ctx();
         const bottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 28;
         for (const mes of pending) {
@@ -216,7 +240,9 @@ export function initBubbles() {
             const root = mes.querySelector('.mes_text:not(.em-tr-live)');
             const m = context.chat?.[id];
             if (m && root) {
-                const live = arrivals.delete(m);
+                // A background generation must never block history or greetings.
+                if (mes.querySelector('.em-tr-live') && document.body.classList.contains('em-tr-veil')) continue;
+                const live = !busy && arrivals.delete(m);
                 const backup = [...root.childNodes];
                 try {
                     decorate(root, m, context, live);
@@ -232,7 +258,7 @@ export function initBubbles() {
             }
         }
         pending.clear();
-        updateObjects(chat);
+        if (!busy) updateObjects(chat);
         if (bottom) chat.scrollTop = chat.scrollHeight;
     }
     function schedule() {
@@ -252,6 +278,16 @@ export function initBubbles() {
         schedule();
     }
     globalThis.ElephantCore.voices.refresh = refresh;
+    globalThis.ElephantCore.voices.liveParagraph = (root, source, translated) => {
+        if (!root || !root.closest('.mes')) return;
+        const backup = [...root.childNodes];
+        try {
+            decorate(root, { mes: source, extra: { display_text: translated } }, ctx(), false);
+        } catch (error) {
+            root.replaceChildren(...backup);
+            console.warn('[Elephant] Live paragraph', error);
+        }
+    };
     new MutationObserver(records => {
         for (const record of records) {
             const mes = record.target.closest?.('.mes[mesid]');
@@ -260,7 +296,12 @@ export function initBubbles() {
         }
         if (pending.size || records.some(r => r.target === chat)) schedule();
     }).observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['mesid'] });
-    new MutationObserver(() => { if (pending.size) schedule(); }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    let busy = document.body.matches('.et-generating,.em-tr-veil');
+    new MutationObserver(() => {
+        const next = document.body.matches('.et-generating,.em-tr-veil');
+        if (busy && !next) refresh((ctx().chat?.length || 1) - 1);
+        busy = next;
+    }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     c.eventSource.on(events.CHAT_CHANGED, () => {
         document.querySelector('.et-scene-art')?.remove();
         refresh();

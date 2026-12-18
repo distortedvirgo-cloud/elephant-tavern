@@ -1,3 +1,4 @@
+import { cutLimit, nextBeat } from './tempo.js';
 import { dramaPrompt, updateDrama, evidenced } from './routes.js';
 import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensitivity.js';
 /*
@@ -1333,7 +1334,7 @@ export function parseTrackerLine(text) {
  * Applies the extractor's report of what happened in the narrator's reply.
  * Everything is clamped: the model reports, the engine decides how much it counts.
  */
-export function applyReport(state, report, { elapsed = 0, trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true, random = Math.random } = {}) {
+export function applyReport(state, report, { elapsed = 0, autoPace = false, contested = false, trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true, random = Math.random } = {}) {
     const s = ensureState(clone(state));
     const notes = [];
     const events = [];
@@ -1376,8 +1377,13 @@ export function applyReport(state, report, { elapsed = 0, trackerLine = null, co
     const xp = (n, why) => { if (n > 0) { s.xp += n; notes.push({ kind: 'xp', delta: n, why }); } };
     const learner = hasPerk(s, 'fast_learner') ? 1 : 0;
     // A new scene starts with a scene change or a big jump in time; the intimacy pace counts per scene.
-    const cut = Number.isInteger(elapsed) && elapsed >= 10 && elapsed <= 1440 && s.enc?.status !== 'active' ? elapsed : 0;
-    const minutes = cut || (report?.minutes ?? 5);
+    const requested = Number.isInteger(elapsed) && elapsed >= 10 && elapsed <= 1440 ? elapsed : 0;
+    const limit = autoPace || requested ? cutLimit(state, playerText, contested) : 1440;
+    const cut = requested && limit >= 10 ? Math.min(requested, limit) : 0;
+    const inferred = report?.minutes ?? 5;
+    const minutes = cut || (autoPace && Number(inferred) >= 10 ? Math.min(inferred, limit || 5) : inferred);
+    if (autoPace || requested) s.tempo = nextBeat(state, { ...report, minutes }, cut);
+    else delete s.tempo;
     if (report?.scene_changed || Number(minutes) >= 180) {
         s.scene += 1;
         for (const n of Object.values(s.npcs)) { ensureNpc(n); n.sceneStage = n.stage; n.lust = Math.round(n.lust * 0.4); n.boost = null; }
@@ -1387,7 +1393,10 @@ export function applyReport(state, report, { elapsed = 0, trackerLine = null, co
     if (cut) {
         s.time = advanceTime(s.time, cut);
         notes.push({ kind: 'time_cut', minutes: cut, time: s.time });
-    } else if (trackerLine?.time) s.time = trackerLine.time;
+    } else if (trackerLine?.time) {
+        const jump = (Date.parse(trackerLine.time + 'Z') - Date.parse(s.time + 'Z')) / 60000;
+        s.time = autoPace && jump >= 10 && jump > limit ? advanceTime(s.time, limit || 5) : trackerLine.time;
+    }
     else s.time = advanceTime(s.time, minutes);
     if (trackerLine?.location) s.location = trackerLine.location;
     else if (report?.location_ru) s.location = String(report.location_ru).slice(0, 40);

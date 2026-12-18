@@ -1,3 +1,4 @@
+import { pacePrompt } from './tempo.js';
 import { cleanDirection, directionPrompt, readReport } from '../voices/direction.js';
 import { clearSign, rollSign, showSign, spellSign, storySign } from './flourish.js';
 import { visibleText } from '../stage/visible.js';
@@ -153,6 +154,8 @@ function fullBlock(state, opts = {}) {
     return [E.narratorBlock(state, { userName: name, ...opts }), enc,
         opts.roleplaySpeech === false ? '' : E.roleplaySpeechBlock(state), gate ? PRIVATE_KNOWLEDGE_GATE : '',
         P.render('ability_rules'),
+        stageSettings().autoPace !== false && opts.roleplaySpeech !== false && !opts.omitEncounter
+            ? pacePrompt(state, opts.playerText, stageSettings().paceStyle, Boolean(opts.record || opts.events?.length)) : '',
         P.render('clear_prose', { recent: repeatedBeats(ctx().chat) }),
     ].filter(Boolean).join('\n');
 }
@@ -462,6 +465,7 @@ async function onReply(mesId, reportReady) {
     if (report && base.enc) report.encounter = null;
     let { state, notes, events } = E.applyReport(base, report, {
         elapsed: ss.autoPace !== false ? E.elapsedMinutes(reply) : 0,
+        autoPace: ss.autoPace !== false, contested: Boolean(c.chat[ui]?.extra?.elephant_game?.record),
         trackerLine: tracker, colors: voices ? name => voices.colorFor(name, { assign: false }) : null,
         userName: c.name1, playerText: visibleText(outgoing), reply: visibleReply,
         advanceStatuses,

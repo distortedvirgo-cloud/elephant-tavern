@@ -1,0 +1,43 @@
+import { render } from './prompts.js';
+import { listOf } from './status.js';
+
+const closeUp = /(?:не (?:пропускай|спеши|перематывай)|подробно|по шагам|slow down|do not skip|don't skip|step by step)/iu;
+const onward = /^(?:\(?continue\)?|дальше|продолжай|продолжить|пропусти рутину|перемотай|skip ahead|…|\.{2,})[.!\s]*$/iu;
+const ooc = /^\s*(?:\(\(|[([]?(?:ooc|вне роли)\s*[:：)\]–—-])/iu;
+
+export function nextBeat(state, report, cut) {
+    const beat = report?.scene_beat;
+    if (cut || report?.scene_changed || Number(report?.minutes) >= 180) return { kind:'arrival', idle:0 };
+    if (beat === 'routine' || beat === 'repeat') return { kind:beat, idle:Math.min(3, (state.tempo?.idle || 0) + 1) };
+    return { kind:['choice','discovery','tension','resolution'].includes(beat) ? beat : 'open', idle:0 };
+}
+
+// Only deadlines known to the player can interrupt a transition. Hidden plans
+// advance normally and leave evidence via advanceNpcPlans.
+export function cutLimit(state, text = '', contested = false) {
+    if (contested || state.enc?.status === 'active' || closeUp.test(text) || ooc.test(text) || text.includes('?')) return 0;
+    const people = Object.values(state.npcs || {});
+    if (listOf(state).length || people.some(n => n.present && listOf(n).length)) return 0;
+    let limit = 1440;
+    for (const { plan } of people) {
+        if (!plan?.known || !plan.dueAt || plan.completedAt) continue;
+        const remaining = (Date.parse(plan.dueAt + 'Z') - Date.parse(state.time + 'Z')) / 60000;
+        if (Number.isFinite(remaining)) limit = Math.min(limit, Math.max(0, Math.floor(remaining)));
+    }
+    return limit;
+}
+
+export function pacePrompt(state, text = '', style = 'balanced', contested = false) {
+    if (ooc.test(text) || state?.enc?.status === 'active') return '';
+    const limit = state ? cutLimit(state, text, contested) : 1440;
+    const prev = state?.tempo || {};
+    const lead = onward.test(text.trim()) || prev.idle >= (style === 'brisk' ? 1 : 2);
+    const mode = limit < 10 || closeUp.test(text) || text.includes('?') ? 'focus'
+        : lead ? 'lead' : prev.kind === 'choice' ? 'choice' : prev.kind === 'tension' ? 'focus'
+            : prev.kind === 'resolution' ? 'bridge' : prev.kind === 'arrival' ? 'land' : 'flow';
+    const timing = state && limit >= 10 && mode !== 'focus' ? render('time_cut') : '';
+    return [render('auto_pace'), render('pace_master', {
+        mode, style:['brisk','slow'].includes(style) ? style : 'balanced',
+        limit:mode === 'focus' ? 0 : limit, previous:prev.kind || 'open',
+    }), timing].filter(Boolean).join('\n');
+}

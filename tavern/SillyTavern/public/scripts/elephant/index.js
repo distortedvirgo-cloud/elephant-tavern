@@ -1,4 +1,4 @@
-import { render as gamePrompt } from './game/prompts.js';
+import { pacePrompt } from './game/tempo.js';
 import { initOoc } from './ooc/index.js';
 /*
  * Elephant Core — client side. Loaded by script.js during app start-up
@@ -46,12 +46,10 @@ async function beforeGenerate(chat, contextSize, abort, type) {
     const c = ctx();
     const speech = sceneSpeechConstraint(c.groupId ? null : c.characters?.[c.characterId], type);
     c.setExtensionPrompt('elephant_character_speech', speech, 1 /* IN_CHAT */, 0, false, 0 /* SYSTEM */);
-    const pace = c.extensionSettings?.elephant_stage?.autoPace !== false && !['quiet', 'impersonate'].includes(type);
-    const game = globalThis.ElephantGame;
-    const active = pace && game?.isActive?.();
-    const inRound = active && game.currentState()?.enc?.status === 'active';
-    const timing = active && !inRound ? gamePrompt('time_cut') : '';
-    c.setExtensionPrompt('elephant_auto_pace', pace && !inRound ? [gamePrompt('auto_pace'), timing].filter(Boolean).join('\n') : '', 1, 0, false, 0);
+    const settings = c.extensionSettings?.elephant_stage;
+    const standalone = settings?.autoPace !== false && !globalThis.ElephantGame?.isActive?.() && ['normal','continue','swipe','regenerate'].includes(type);
+    const pace = standalone ? pacePrompt(null, c.chat.findLast(m => m.is_user)?.mes || '', settings?.paceStyle) : '';
+    c.setExtensionPrompt('elephant_auto_pace', pace, 1, 0, false, 0);
     await directorBeforeGenerate(chat, contextSize, guard, type);
     await gameBeforeGenerate(chat, contextSize, guard, type);
 }
