@@ -35,7 +35,7 @@
 .et-animated :is([data-status=paralyzed],[data-status=paralysis]) .et-speaker { text-shadow:0 0 8px #61cdf8 }
 .et-animated :is([data-status=asleep],[data-status=dream]) .et-speaker { animation:et-glow 2.2s ease-in-out 3 }
 .et-live-beat { animation:et-rise .55s both }
-.et-live-beat[data-beat=shout],.et-live-beat[data-beat=fear] {animation:et-jolt .31s ease-out}
+.et-live-beat[data-beat=shout],.et-live-beat[data-beat=fear] {animation:none}
 .et-live-beat[data-beat=whisper] {animation:et-rise 1.15s ease-out}
 .et-live-beat[data-beat=signal] {animation:et-signal .65s ease-out}
 .et-animated [data-beat=warm] .et-speaker {text-shadow:0 0 10px #ff8e86}
@@ -46,11 +46,11 @@
 :is(.et-scene-art,.et-illustration) :is(div,span) {display:flex; justify-content:center; width:100%; box-sizing:border-box}
 :is(.et-scene-art,.et-illustration) svg { display:block; width:100%; max-height:inherit; aspect-ratio:10/3; overflow:hidden }
 :is(.et-scene-art,.et-illustration) [class^=et-art-] {transform-box:fill-box;transform-origin:center}
-:is(.et-scene-art,.et-live-beat) .et-art-spin {animation:et-turn 2s ease-in-out}
-:is(.et-scene-art,.et-live-beat) .et-art-pulse {animation:et-glow .95s 2}
-:is(.et-scene-art,.et-live-beat) .et-art-float {animation:et-drift 1s 2}
-:is(.et-scene-art,.et-live-beat) path.et-art-draw {stroke-dasharray:1; animation:et-trace 1.3s ease-out}
-:is(.et-scene-art,.et-live-beat) .et-art-scan {animation:et-scan 1.8s ease-in-out}
+:is(.et-scene-art,.et-live-art) .et-art-spin {animation:et-turn 2s ease-in-out}
+:is(.et-scene-art,.et-live-art) .et-art-pulse {animation:et-glow .95s 2}
+:is(.et-scene-art,.et-live-art) .et-art-float {animation:et-drift 1s 2}
+:is(.et-scene-art,.et-live-art) path.et-art-draw {stroke-dasharray:1; animation:et-trace 1.3s ease-out}
+:is(.et-scene-art,.et-live-art) .et-art-scan {animation:et-scan 1.8s ease-in-out}
 @keyframes et-scan {from{transform:translateX(-85px)}to{transform:translateX(85px)}}
 @keyframes et-trace {from{stroke-dashoffset:1}}
 @keyframes et-glow {50%{opacity:.5}}
@@ -96,3 +96,27 @@ dialog.et-object-sheet {
 }
 .et-object-sheet button:active {background:#61402b}
 .et-object-sheet button:last-child {color:#bdb9ca; text-align:center; background:none; border:none}
+
+/* Keep the expressive treatment after motion ends. Move only the prose. */
+#chat .mes.et-separated [data-beat] {
+    --tone:#edbe78;
+    border-color:color-mix(in srgb,var(--tone) 45%,transparent);
+    background:linear-gradient(112deg,color-mix(in srgb,var(--tone) 15%,transparent),transparent 90%),#16151ef2;
+    box-shadow:inset 3px 0 var(--tone),0 0 15px color-mix(in srgb,var(--tone) 12%,transparent);
+}
+#chat .mes.et-separated [data-beat=shout] {--tone:#ff806d;font-weight:650}
+#chat .mes.et-separated [data-beat=fear] {--tone:#b796ff}
+#chat .mes.et-separated [data-beat=signal] {--tone:#75d8ff;background:repeating-linear-gradient(#81cfff10 0 1px,transparent 1px 5px),#121e2bf5}
+#chat .mes.et-separated [data-beat=whisper] {--tone:#a6badb;font-style:italic;border-style:dashed}
+#chat .mes.et-separated [data-beat=thought] {--tone:#d1a5ff;text-shadow:0 0 10px #c288ff88}
+#chat .mes.et-separated [data-beat=warm] {--tone:#ffa1be}
+@media (prefers-reduced-motion:no-preference) {
+    .et-live-beat[data-beat=shout] > p {animation:et-impact .72s ease-out}
+    .et-live-beat[data-beat=fear] > p {animation:et-tremor .22s linear 7}
+    .et-live-beat[data-beat=signal] > p {animation:et-signal .44s ease-out 3}
+    .et-live-beat[data-beat=thought] > p {animation:et-drift 1.3s ease-in-out 2}
+    .et-live-beat:is([data-beat=warm],[data-beat=reveal]) {animation:et-light 1.6s ease-out}
+}
+@keyframes et-tremor {20%{transform:translate(-1.6px,1px)}50%{transform:translate(1.7px,-1px)}80%{transform:translate(-.6px,-1px)}}
+@keyframes et-impact {10%{transform:scale(1.035) translateX(-3px)}22%,50%{transform:translateX(4px)}34%,64%{transform:translateX(-3px)}80%{transform:translateX(1px)}}
+@keyframes et-light {25%{filter:brightness(1.4)}}

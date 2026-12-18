@@ -1,3 +1,4 @@
+import { chooseBeat } from './beats.js';
 import { updateObjects, clearObjects } from './objects.js';
 import { ctx } from '../stage/helper.js';
 import { hashText } from '../memory/translate.js';
@@ -12,6 +13,29 @@ const actor = /<!--\s*actor\b([^<>]*?)-->/i;
 const valid = name => /^[\p{L}\p{M}\p{N} .’'_-]{1,48}$/u.test(name);
 const rendered = new WeakMap();
 const seen = new WeakMap();
+const played = new WeakMap();
+const pendingFx = new Map();
+
+function reveal(entries) {
+    for (const item of entries) {
+        const block = item.target;
+        const info = pendingFx.get(block);
+        if (!info || (!item.isIntersecting && block.isConnected)) continue;
+        observer.unobserve(block);
+        pendingFx.delete(block);
+        if (!block.isConnected || played.get(info.message) === info.id) continue;
+        block.classList.add('et-live-beat');
+        played.set(info.message, info.id);
+    }
+}
+const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(reveal) : null;
+
+function watchBeat(block, message, id) {
+    if (played.get(message) === id) return;
+    if (!observer) { block.classList.add('et-live-beat'); return; }
+    pendingFx.set(block, { message, id });
+    observer.observe(block);
+}
 const lines = text => String(text || '').replace(/([^\s])[^\S\n]*?(?=<!--\s*actor\b)/gi, '$1\n').split(/\r?\n|<br\s*\/?>/i)
     .filter(s => s.replace(/<[^>]*>/g, '').trim() && !tracker.test(s));
 
@@ -136,7 +160,12 @@ function decorate(root, m, c, live) {
     const direction = raw?.hash === hashText(source) ? cleanDirection(raw, source) : null;
     const signature = JSON.stringify([enabled, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
-    if (intact && old.signature === signature && !live) return;
+    if (intact && old.signature === signature && !live) {
+        if (old.beat && m === c.chat.at(-1) && root.classList.contains('et-animated') && !document.body.matches('.et-generating,.em-tr-veil')) {
+            watchBeat(old.blocks[old.beat.index], m, hashText(source) + ':' + (m.swipe_id ?? 0) + old.beat.fx);
+        }
+        return;
+    }
     clearObjects(root);
     if (intact) root.replaceChildren(...old.nodes);
     rendered.delete(root);
@@ -155,6 +184,8 @@ function decorate(root, m, c, live) {
     const orig = lines(source), shown = lines(display);
     const match = rows.length === orig.length;
     const cast = direction?.cast.length === rows.length ? direction.cast : [];
+    const aligned = match || cast.length > 0;
+    const beat = art && chooseBeat(rows.map(row => row.textContent), direction, aligned);
     const blocks = [];
     const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
     const motion = art && !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -185,9 +216,9 @@ function decorate(root, m, c, live) {
             blocks.push(block);
             fragment.append(block);
             i++;
-            if (!art || direction?.beat !== i || (!match && !cast.length)) continue;
-            if (direction.fx) block.dataset.beat = direction.fx;
-            if (animate) block.classList.add('et-live-beat');
+            if (beat && beat.index === i - 1) block.dataset.beat = beat.fx;
+            if (!art || direction?.beat !== i || !aligned || !direction.art) continue;
+            if (animate) block.classList.add('et-live-art');
             const picture = graphic(direction.art);
             if (!picture) continue;
             if (!direction.overlay) {
@@ -219,7 +250,10 @@ function decorate(root, m, c, live) {
     mes.classList.add('et-separated');
     root.classList.toggle('et-animated', motion);
     root.replaceChildren(fragment);
-    rendered.set(root, { signature, nodes, blocks });
+    rendered.set(root, { signature, nodes, blocks, beat });
+    if (motion && beat && (live || root.matches('.em-live-p') || (m === c.chat.at(-1) && !document.body.matches('.et-generating,.em-tr-veil')))) {
+        watchBeat(blocks[beat.index], m, turn + beat.fx);
+    }
 }
 
 export function initBubbles() {
@@ -256,6 +290,11 @@ export function initBubbles() {
                     rendered.set(root, { signature: '', nodes: backup, blocks: [], failed: m.mes });
                 }
             }
+        }
+        for (const block of pendingFx.keys()) {
+            if (block.isConnected) continue;
+            observer.unobserve(block);
+            pendingFx.delete(block);
         }
         pending.clear();
         if (!busy) updateObjects(chat);

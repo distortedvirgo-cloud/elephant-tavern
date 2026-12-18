@@ -53,3 +53,14 @@ test('interactive objects require evidence in the visible reply and safe draft a
     assert.ok(directionPrompt({ separateVoices:false }).includes('objects'));
     assert.equal(sceneObjects([...raw,...raw], 'Ключ').length, 1);
 });
+
+import { chooseBeat } from '../public/scripts/elephant/voices/beats.js';
+
+test('voice emphasis still works with absent or shifted helper metadata', () => {
+    assert.deepEqual(chooseBeat(['Темно.', '«СТОЙ!»']), { index:1, fx:'shout' });
+    assert.deepEqual(chooseBeat(['Голос дрогнул.', '«Ты слышал?»'], {beat:5,fx:'warm'}, false), { index:1, fx:'fear' });
+    assert.deepEqual(chooseBeat(['She whispered softly.','“Listen.”']), { index:1, fx:'whisper' });
+    assert.equal(chooseBeat(['Он открыл дверь.']), null);
+    assert.deepEqual(chooseBeat(['«Привет!»'], {beat:1,fx:'warm'}, true), {index:0, fx:'warm'});
+    assert.equal(chooseBeat(['«Привет!»']), null);
+});
