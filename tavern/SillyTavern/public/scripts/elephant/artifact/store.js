@@ -1,3 +1,4 @@
+import { trace } from '../stage/diagnostics.js';
 import { render as renderPrompt } from '../game/prompts.js';
 import { heldByOther, isOoc, matchesCandidate, verifyCandidate } from './access.js';
 import { ctx, MODULE, callHelper, hasHelper, personaText } from '../stage/helper.js';
@@ -356,7 +357,7 @@ async function findAccessible(job, trail, instruction, existing) {
     const ask = async (key, payload, tokens) => {
         const system = renderPrompt(key, { format: renderPrompt(key + '_format') });
         const answer = await deadline(callHelper(settings(target.c), system, JSON.stringify({ ...context, ...payload }),
-            tokens, { json: true, requireComplete: true }));
+            tokens, { json: true, requireComplete: true, task:key === 'artifact_access' ? 'Поиск предмета' : 'Проверка владельца' }));
         if (!stillCurrent(job)) throw new Error('stale-artifact');
         return parseReply(answer);
     };
@@ -381,6 +382,7 @@ async function findAccessible(job, trail, instruction, existing) {
 }
 
 async function markUnavailable(data, point, mode) {
+    trace(data.target.c.chat,'Предмет')('Нет подтверждения доступа игрока к предмету');
     const { target } = data;
     if (mode === 'replace' || stateOf(data).proposal) {
         error = 'В сцене нет подтверждения, что этот предмет доступен игроку.';
@@ -421,7 +423,7 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
             ? '\nAccess has already been checked. Use verifiedAccess.name verbatim as the title and design that object only. If that is impossible, return {"noItem":true}.'
             : '';
         const raw = await deadline(callHelper(settings(target.c), system + accessConstraint,
-            promptData(data, mode, instruction, existing, newTrail, replacementFor, verifiedAccess), 5200, { json: true, requireComplete: true }));
+            promptData(data, mode, instruction, existing, newTrail, replacementFor, verifiedAccess), 5200, { json: true, requireComplete: true, task:'Оформление предмета' }));
         if (!stillCurrent(job)) return false;
         const result = parseReply(raw);
         if (mode === 'update' && result?.unchanged === true) return false;
@@ -460,8 +462,10 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
             };
         }
         await save(target);
+        trace(target.c.chat,'Предмет')(mode === 'update' ? 'Обновлён' : 'Предложен',artifact.title);
         return true;
     } catch (cause) {
+        if (stillCurrent(job)) trace(target.c.chat,'Предмет')(cause.message);
         if (stillCurrent(job) && mode !== 'update') {
             const issue = {
                 'invalid-item-evidence': 'Не удалось сверить цитату с чатом. Уточните предмет или повторите проверку.',

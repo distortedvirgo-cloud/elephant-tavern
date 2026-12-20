@@ -57,7 +57,10 @@ export function catalog(s) {
     return [...base, ...extras].map(a => {
         const xp = Math.max(0, Math.floor(Number(s.abilities?.find(x => x.key === a.key)?.xp) || 0));
         const rank = xp >= 10 ? 3 : xp >= 5 ? 2 : 1;
-        return { ...a, xp, rank, turns: a.turns + rank - 1, cost: rank === 3 ? 1 : a.cost };
+        const own = s.abilities?.find(x => x.id === a.id && x.key === a.key);
+        const accent = accents.includes(own?.accent) && own.accent !== a.key ? own.accent : '';
+        const style = accent ? { name:label(own.title) || a.name, accent, description:a.description + ' Также на 2 хода: ' + RULES[accent].description } : {};
+        return { ...a, ...style, xp, rank, turns: a.turns + rank - 1, cost: (rank === 3 ? 1 : a.cost) + Number(Boolean(accent)) };
     });
 }
 
@@ -118,7 +121,7 @@ const turnKey = s => Number(s.storySteps) || 0;
 const result = (state, text, { ok = false, spent = false, name = '' } = {}) => ({ state, text, ok, spent, name });
 
 // The preview uses exactly the same validation, resources and target as the final roll.
-function planCast(state, { id, target, option, command: rawCommand } = {}) {
+function planCast(state, { id, target, option, technique, command: rawCommand } = {}) {
     const s = E.ensureState(E.clone(state));
     const a = learned(s, id);
     const owned = a && s.abilities.find(x => x.id === a.id && x.key === a.key);
@@ -126,6 +129,10 @@ function planCast(state, { id, target, option, command: rawCommand } = {}) {
     if (!owned) return fail('Способность не изучена.');
     if (s.abilityUsedAt === turnKey(s) && (!s.castKeys || s.castKeys.includes(a.key))) return fail('Это заклинание уже использовано. Сделай следующий ход.');
     if (ST.blockOf(s) === 'act') return fail('Герой сейчас не может применить способность.');
+    const precision = technique === 'precise' && a.rank >= 2;
+    const rapid = technique === 'rapid' && a.rank >= 3;
+    if (precision) a.cost++;
+    if (rapid) a.turns -= 2;
     if (E.energyOf(s) < a.cost) return fail('Недостаточно сил.');
     const matches = targets(s).filter(x => normalize(x.name) === normalize(target));
     if (matches.length !== 1) return fail('Выбери персонажа, который сейчас в сцене.');
@@ -139,10 +146,12 @@ function planCast(state, { id, target, option, command: rawCommand } = {}) {
     const labelName = ' → ' + t.name;
     const resistanceKey = normalize(t.npc?.name || t.name);
     if (s.abilityResistance.some(x => x.name === resistanceKey && x.key === a.key && x.until > turnKey(s))) return fail('Цель ещё сопротивляется этому заклинанию.');
+    const combo = combination(t.holder, a.key);
+    if (a.accent && ST.has(t.holder,'ability:' + a.accent)) return fail('Дополнительные чары уже действуют.');
     const power = Number(t.npc?.skills?.resolve ?? t.npc?.resolve ?? t.holder.power ?? 2);
     const dc = Math.min(15, Math.max(6, 7 + (Number.isFinite(power) ? power : 2) + (E.DIFFICULTY[s.difficulty]?.dc ?? 0)));
-    const check = { skill: 'lore', dc, mod: E.modifier(state, 'lore') + a.rank - 1, adv: E.hasAdvantage(state, 'lore') };
-    return { s, a, t, mode, labelName, command, resistanceKey, check };
+    const check = { skill: 'lore', dc, mod: E.modifier(state, 'lore') + a.rank - 1 + Number(Boolean(combo)) + (precision ? 2 : rapid ? 1 : 0), adv: E.hasAdvantage(state, 'lore') };
+    return { s, a, t, mode, labelName, command, resistanceKey, check, combo };
 }
 
 // Ability checks are binary. Double ones always fail, even with a large modifier.
@@ -151,7 +160,7 @@ function passes({ dc, mod }, [x, y]) {
 }
 
 export function preview(state, input) {
-    const { a, check, text } = planCast(state, input);
+    const { a, check, text, combo } = planCast(state, input);
     if (!a) return { available: false, text };
     let wins = 0;
     for (let x = 1; x <= 6; x++) for (let y = 1; y <= 6; y++) {
@@ -160,7 +169,7 @@ export function preview(state, input) {
         } else wins += Number(passes(check, [x, y]));
     }
     const percent = Math.round(100 * wins / (check.adv ? 216 : 36));
-    return { available: true, percent, text: E.SKILLS[check.skill].ru + ' · сложность ' + check.dc + ' · ' + percent + '%' };
+    return { available: true, percent, text: E.SKILLS[check.skill].ru + ' · сложность ' + check.dc + ' · ' + percent + '% · ⚡ ' + a.cost + ' · ' + ST.turnLabel(a.turns) + (combo ? ' · ' + combo + ' +1' : '') };
 }
 
 export function cast(state, input, { rng = Math.random, userName = '' } = {}) {
@@ -191,11 +200,14 @@ export function cast(state, input, { rng = Math.random, userName = '' } = {}) {
     }
     const entry = ST.addAbility(t.holder, a.key, { left: a.turns, by: userName, variant: mode, detail: command || a.options?.[mode]?.[1] });
     if (!entry) return result(state, 'Эффект не может быть наложен.');
+    if (a.accent) ST.addAbility(t.holder, a.accent, { left:2, by:userName });
+    if (plan.combo) detail += ' · ' + plan.combo + ' +1';
+    s.spellHistory = [...magicContext(s), { name:a.name, target:t.name, step:turnKey(s) }].slice(-6);
     if (t.npc && t.npc !== t.holder) t.npc.statuses = ST.listOf(t.holder).map(x => E.clone(x));
     s.abilities.find(x => x.key === a.key).xp = a.xp + 1;
     detail += ' · +1 к мастерству';
     if ([5, 10].includes(a.xp + 1)) detail += ' · ранг ' + (a.rank + 1);
-    return finish(true, 'сработало' + (a.turns ? ' (' + ST.turnLabel(a.turns) + ')' : ''));
+    return finish(true, (plan.combo ? plan.combo + ' · ' : '') + 'сработало' + (a.turns ? ' (' + ST.turnLabel(a.turns) + ')' : ''));
 }
 
 // Catch obvious attempts without intercepting mere references or out-of-character questions.
@@ -231,4 +243,43 @@ export function targetChoices(state, ability) {
     const rows = targets(state).map(x => ({ value: x.name, label: x.name, holder: x.holder }));
     const selected = rows.length === 1 ? rows[0] : rows.find(x => x.value === state.enc?.target);
     return { rows, selected: selected?.value || '' };
+}
+
+export const accents = ['echo','empathy','veil','tongues','whisper','mirror'];
+const pairs = [
+    ['whisper','empathy','Сопереживание'], ['dream','silence','Тихий сон'],
+    ['phantom','echo','Живая иллюзия'], ['truth','tongues','Честный перевод'],
+    ['veil','mirror','Зеркальный туман'], ['dread','tether','Круг страха'],
+    ['hypnosis','whisper','Внутренний голос'], ['lapse','shift','Затмение'],
+];
+export function partner(key) {
+    const pair = pairs.find(([a,b]) => a === key || b === key);
+    return pair && RULES[pair[0] === key ? pair[1] : pair[0]].name;
+}
+export function combination(holder, key) {
+    return pairs.find(([a,b]) => (a === key && ST.has(holder,'ability:' + b)) || (b === key && ST.has(holder,'ability:' + a)))?.[2];
+}
+export function design(state, draft) {
+    const name = label(draft?.name);
+    const key = draft?.key;
+    const accent = draft?.accent;
+    if (!name || !ruleOf(key) || !accents.includes(accent) || key === accent || !picks(state)) return null;
+    if (catalog(state).some(a => normalize(a.name) === normalize(name) || normalize(a.id) === normalize(name))) return null;
+    const next = learn(state, key, draft.mode);
+    if (!next) return null;
+    Object.assign(next.abilities.at(-1), { title:name, accent });
+    return next;
+}
+export function magicContext(state) {
+    return (state.spellHistory || []).filter(x => state.storySteps - x.step < 2);
+}
+export function witnessMagic(s, reports, reply) {
+    if (!Array.isArray(reports)) return;
+    for (const w of reports.slice(0,3)) {
+        const npc = typeof w?.name === 'string' && E.resolveNpc(s,w.name);
+        const spell = magicContext(s).find(x => x.target === w?.target && x.name === w?.spell);
+        if (!spell || !npc?.present || ST.blockOf(npc) === 'act' || typeof w.quote !== 'string' || w.quote.length > 180 || !w.quote.includes(npc.name)
+            || !w.quote.includes(spell.name) || !reply.includes(w.quote)) continue;
+        npc.magicMemory = { quote:w.quote, step:s.storySteps };
+    }
 }

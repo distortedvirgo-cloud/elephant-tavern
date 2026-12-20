@@ -1187,3 +1187,16 @@ body.eg-in-enc #ec-ideas { display: none !important; }
 @keyframes eg-slide { from { transform:translateX(-35%) } to { transform:translateX(35%) } }
 @keyframes eg-rays-life { 0%,100% { opacity:0 } 20% { opacity:.55 } }
 @media (prefers-reduced-motion:reduce) { .eg-flourish, .eg-rays { display:none } }
+
+#eg-state .eg-detail {margin:10px 0;padding:0 12px;border:1px solid #ffffff19;border-radius:15px;background:#17171ed9;min-width:0;overflow-wrap:anywhere;color:#f2ecf6}
+#eg-state .eg-detail summary {cursor:pointer;padding:13px 0;font-weight:600;line-height:1.35;color:#edc298}
+#eg-state .eg-detail small {display:block;font-weight:400;color:#b9b6c8;margin:4px 0}
+#eg-state .eg-detail p {margin:0 0 12px;line-height:1.45;font-size:14px}
+#eg-state .eg-detail textarea {display:block;box-sizing:border-box;width:100%;min-height:84px;font:inherit;color:inherit;background:#100f16;border-radius:12px;padding:10px}
+#eg-state .eg-detail button {width:100%;margin:5px 0 10px;min-height:44px;white-space:normal}
+#eg-state .eg-detail details {border-top:1px solid #ffffff18}
+#eg-state .eg-detail pre {white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-height:38dvh;overflow:auto;font:13px/1.5 monospace;padding:9px;background:#0d0d13}
+body:has(#eg-state.eg-open) #eg-toasts {visibility:hidden}
+#eg-state .eg-detail {text-align:left}
+#eg-state .eg-detail small {font-size:13px;line-height:1.45}
+#eg-state .eg-detail summary {font-size:15px}

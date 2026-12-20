@@ -196,3 +196,36 @@ test('all available spells have working status definitions and independent timer
         assert.equal(ST.chips(res.state.npcs.mara)[0].left, a.turns);
     }
 });
+
+test('crafted two-school spells persist and preview matches both resource and effects', () => {
+    const s = A.design(make(),{name:'Лунное эхо',key:'silence',accent:'echo'});
+    const input = {id:'Лунное эхо',target:'Мара'};
+    assert.equal(A.learned(s,input.id).cost,3);
+    const res = A.cast(s,input,good);
+    assert.equal(res.ok,true);
+    assert.equal(E.energyOf(s)-E.energyOf(res.state),3);
+    assert.ok(ST.has(res.state.npcs.mara,'ability:echo'));
+    assert.ok(ST.has(res.state.npcs.mara,'ability:silence'));
+    assert.equal(A.design(make(),{name:'Чары',key:'dream',accent:'dream'}),null);
+    assert.equal(A.design(make(),{name:'Чары',key:'dream',accent:'fake'}),null);
+    const fail = A.cast(s,input,bad);
+    assert.equal(fail.ok,false);
+    assert.ok(!ST.has(fail.state.npcs.mara,'ability:echo'));
+});
+
+test('resonance is target-specific and learned technique costs are enforced', () => {
+    let s = learn(learn(make(),'whisper'),'empathy');
+    s.abilities[1].xp = 5;
+    s = A.cast(s,{id:'whisper',target:'Мара'},good).state;
+    const input = {id:'empathy',target:'Мара',technique:'precise'};
+    assert.match(A.preview(s,input).text,/Сопереживание/);
+    const res = A.cast(s,input,good);
+    assert.equal(E.energyOf(s)-E.energyOf(res.state),3);
+    assert.equal(A.combination(s.npcs.oleg,'empathy'),undefined);
+    assert.equal(A.magicContext(res.state).length,2);
+    A.witnessMagic(res.state,[{name:'Мара',target:'Мара',spell:'Эмпатия',quote:'Мара заметила чары.'}],'Мара заметила чары.');
+    assert.equal(res.state.npcs.mara.magicMemory,undefined);
+    const quote = 'Мара поняла, что это Эмпатия.';
+    A.witnessMagic(res.state,[{name:'Мара',target:'Мара',spell:'Эмпатия',quote}],quote);
+    assert.equal(res.state.npcs.mara.magicMemory.quote,quote);
+});

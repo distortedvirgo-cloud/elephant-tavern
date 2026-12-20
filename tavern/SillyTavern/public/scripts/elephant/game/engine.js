@@ -1284,6 +1284,23 @@ export function elapsedMinutes(reply) {
     return minutes >= 10 && minutes <= 1440 ? minutes : 0;
 }
 
+// Only actual player rest earns time-based recovery. Never award it twice via stress.
+function restCredit(report, reply, minutes, playerText, busy, userName) {
+    if (busy || minutes < 1 || report?.stress > 0) return 0;
+    const fact = report?.rest;
+    const direct = /(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|выспал[аи]?сь|проснул(?:ся|ась|ись)|slept|woke up|wake up)/iu;
+    const resting = /(?:ты|вы|you)\s+(?:отдохнул[аи]?|отдыхал[аи]?|rested)/iu;
+    const night = /(?:ложусь спать|засыпаю|иду спать|go to sleep|fall asleep)/iu.test(playerText)
+        && /(?:наступило утро|наутро|the next morning|утром ты|на следующее утро)/iu.test(reply);
+    const proved = typeof fact?.quote === 'string' && fact.quote.trim().length >= 8 && reply.includes(fact.quote)
+        && (/(?:^|[^\p{L}])(?:ты|вы|твой|ваш|you|your)(?!\p{L})/iu.test(fact.quote)
+            || (userName && fact.quote.toLowerCase().includes(userName.toLowerCase())));
+    const sleep = direct.test(reply) || night || (proved && fact.kind === 'sleep');
+    if (!sleep && !resting.test(reply) && !(proved && fact.kind === 'rest')) return 0;
+    const span = proved && Number.isInteger(fact.minutes) ? Math.min(minutes, Math.max(0, fact.minutes)) : minutes;
+    return span * (sleep ? 2 : 1);
+}
+
 export function advanceTime(iso, minutes) {
     const d = parseTime(iso);
     d.setUTCMinutes(d.getUTCMinutes() + clamp(Math.round(Number(minutes) || 0), 0, 60 * 24 * 30));
@@ -1323,6 +1340,12 @@ export function parseTrackerLine(text) {
             out.time = `${t[3]}-${String(mi + 1).padStart(2, '0')}-${String(t[2]).padStart(2, '0')}T${String(h).padStart(2, '0')}:${t[5]}`;
         }
     }
+    if (!out.time) {
+        const ru = m[1].match(/(\d{1,2})\s+([а-яё]+)\.?[,]?\s+(\d{4})[.,·\s]+(\d{1,2}):(\d{2})/iu);
+        const month = ru && ['янв','фев','мар','апр','ма','июн','июл','авг','сен','окт','ноя','дек'].findIndex(x => ru[2].toLowerCase().startsWith(x));
+        if (ru && month >= 0) out.time = ru[3] + '-' + String(month+1).padStart(2,'0') + '-' + ru[1].padStart(2,'0') + 'T' + ru[4].padStart(2,'0') + ':' + ru[5];
+    }
+    if (out.time && formatIso(parseTime(out.time)) !== out.time) delete out.time;
     const w = out.weatherText.toLowerCase();
     out.weather = /storm|thunder|гроз/.test(w) ? 'storm' : /rain|drizzle|дожд|ливн/.test(w) ? 'rain' : /snow|снег/.test(w) ? 'snow' : /fog|mist|туман/.test(w) ? 'fog' : 'clear';
     return out;
@@ -1379,9 +1402,16 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     // A new scene starts with a scene change or a big jump in time; the intimacy pace counts per scene.
     const requested = Number.isInteger(elapsed) && elapsed >= 10 && elapsed <= 1440 ? elapsed : 0;
     const limit = autoPace || requested ? cutLimit(state, playerText, contested) : 1440;
-    const cut = requested && limit >= 10 ? Math.min(requested, limit) : 0;
-    const inferred = report?.minutes ?? 5;
-    const minutes = cut || (autoPace && Number(inferred) >= 10 ? Math.min(inferred, limit || 5) : inferred);
+    const tracked = trackerLine?.time;
+    const jump = tracked && formatIso(parseTime(tracked)) === tracked ? (parseTime(tracked) - parseTime(s.time)) / 60000 : 0;
+    const estimate = Number(report?.minutes ?? 5);
+    const inferred = Number.isFinite(estimate) && estimate >= 0 && estimate <= 1440 ? Math.round(estimate) : 5;
+    const prose = String(reply || '').replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu,'');
+    const stated = prose.match(/(?:^|[.!?]\s+)(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|отдыхал[аи]?|slept|rested)\s+(?:for\s+)?(\d{1,3})\s*(час|минут|hour|minute)/iu);
+    const explicit = stated ? Number(stated[1]) * (/час|hour/iu.test(stated[2]) ? 60 : 1) : 0;
+    const duration = requested || (explicit && explicit <= 1440 ? explicit : jump > 0 && jump <= 1440 ? jump : inferred);
+    const minutes = Math.min(duration, limit || 5);
+    const cut = minutes >= 10 && (requested || minutes >= 60 || report?.scene_changed) ? minutes : 0;
     if (autoPace || requested) s.tempo = nextBeat(state, { ...report, minutes }, cut);
     else delete s.tempo;
     if (report?.scene_changed || Number(minutes) >= 180) {
@@ -1390,14 +1420,13 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     }
 
     // A cut is the total duration, never an increment on top of a clock or report.
-    if (cut) {
-        s.time = advanceTime(s.time, cut);
-        notes.push({ kind: 'time_cut', minutes: cut, time: s.time });
-    } else if (trackerLine?.time) {
-        const jump = (Date.parse(trackerLine.time + 'Z') - Date.parse(s.time + 'Z')) / 60000;
-        s.time = autoPace && jump >= 10 && jump > limit ? advanceTime(s.time, limit || 5) : trackerLine.time;
-    }
-    else s.time = advanceTime(s.time, minutes);
+    s.time = advanceTime(s.time, minutes);
+    if (cut) notes.push({ kind: 'time_cut', minutes, time: s.time });
+    const credit = restCredit(report, prose, minutes, playerText, state.enc || contested, userName);
+    const accumulated = credit + (Number(s.restMinutes) || 0);
+    const rest = credit ? Math.floor(accumulated / 60) : 0;
+    s.restMinutes = credit && s.stress > rest ? accumulated % 60 : 0;
+    if (rest) strain(s, -rest, notes, 'Отдых');
     if (trackerLine?.location) s.location = trackerLine.location;
     else if (report?.location_ru) s.location = String(report.location_ru).slice(0, 40);
     if (trackerLine?.weather) s.weather = trackerLine.weather;
@@ -1623,7 +1652,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     if (dh > 0) applyHarm(s, 1, events, notes);
     else if (dh < 0 && s.harm > 0) { notes.push({ kind: 'harm', from: s.harm, to: s.harm - 1 }); s.harm -= 1; }
     const ds = clamp(Math.round(Number(report.stress) || 0), -3, 2);
-    if (ds) strain(s, ds, notes);
+    if (ds > 0 || (ds < 0 && !credit && !report.rest)) strain(s, ds, notes);
 
     // money & items
     // every movement needs a kind and a reason; purchases the shop already charged are skipped

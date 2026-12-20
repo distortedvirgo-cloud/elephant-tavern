@@ -1,3 +1,4 @@
+import { trace } from './diagnostics.js';
 import { render as renderPrompt } from '../game/prompts.js';
 import { withoutDrafts, visibleText } from './visible.js';
 /* Shared access to SillyTavern and to the cheap "helper" model. */
@@ -39,7 +40,7 @@ export async function loadHelperModels() {
  *   2. a Connection Manager profile (ours, else Elephant Memory's);
  *   3. the main model, if allowed.
  */
-export async function callHelper(settings, systemText, userText, maxTokens = 400, { json = false, requireComplete = false, image = '' } = {}) {
+export async function callHelper(settings, systemText, userText, maxTokens = 400, { json = false, requireComplete = false, image = '', task = 'Служебная модель' } = {}) {
     const c = ctx();
     const clean = value => {
         const text = String(value ?? '').trim();
@@ -51,30 +52,43 @@ export async function callHelper(settings, systemText, userText, maxTokens = 400
             ? [{ type: 'text', text: userText }, { type: 'image_url', image_url: { url: image } }]
             : userText },
     ];
-    if (settings.helperModel) {
-        const res = await fetch('/api/elephant/complete', {
-            method: 'POST',
-            headers: c.getRequestHeaders(),
-            body: JSON.stringify({ model: settings.helperModel, messages, max_tokens: maxTokens, temperature: 0.3, json }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.message || `helper: ${res.status}`);
-        if (requireComplete && ['length', 'max_tokens'].includes(data.finish_reason)) throw new Error('helper-response-truncated');
-        return clean(data.content);
+    const finish = trace(c.chat, task, messages[0].content + '\n\n' + userText);
+    let data;
+    async function request() {
+        if (settings.helperModel) {
+            const res = await fetch('/api/elephant/complete', {
+                method: 'POST',
+                headers: c.getRequestHeaders(),
+                body: JSON.stringify({ model: settings.helperModel, messages, max_tokens: maxTokens, temperature: 0.3, json }),
+            });
+            data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.message || `helper: ${res.status}`);
+            if (requireComplete && ['length', 'max_tokens'].includes(data.finish_reason)) throw new Error('helper-response-truncated');
+            return data.content;
+        }
+        const profileId = helperProfileId(settings);
+        if (profileId && c.ConnectionManagerRequestService) {
+            const res = await c.ConnectionManagerRequestService.sendRequest(profileId, messages, maxTokens, {
+                stream: false,
+                extractData: true,
+                includePreset: false,
+                includeInstruct: true,
+            });
+            if (requireComplete && ['length', 'max_tokens'].includes(res?.finishReason)) throw new Error('helper-response-truncated');
+            data = { model:profileId, finish_reason:res?.finishReason, usage:res?.usage };
+            return typeof res === 'string' ? res : res?.content;
+        }
+        if (!settings.allowMainModel) throw new Error('no-helper');
+        return c.generateRaw({ prompt: messages, responseLength: maxTokens });
     }
-    const profileId = helperProfileId(settings);
-    if (profileId && c.ConnectionManagerRequestService) {
-        const res = await c.ConnectionManagerRequestService.sendRequest(profileId, messages, maxTokens, {
-            stream: false,
-            extractData: true,
-            includePreset: false,
-            includeInstruct: true,
-        });
-        if (requireComplete && ['length', 'max_tokens'].includes(res?.finishReason)) throw new Error('helper-response-truncated');
-        return clean(typeof res === 'string' ? res : res?.content);
+    try {
+        const reply = clean(await request());
+        finish(reply ? 'Получен ответ' : 'Пустой ответ', reply, data);
+        return reply;
+    } catch (error) {
+        finish(error.message, data?.content, data);
+        throw error;
     }
-    if (!settings.allowMainModel) throw new Error('no-helper');
-    return clean(await c.generateRaw({ prompt: messages, responseLength: maxTokens }));
 }
 
 /** The player's persona description (who {{user}} is), with the macros filled in. */

@@ -40,3 +40,68 @@ test('only known deadlines interrupt waiting, once for all clock sources', () =>
         assert.equal(res.state.time,'2026-04-01T00:15');
     }
 });
+
+test('actual elapsed interval drives dated scene, sleep and recovery exactly once', () => {
+    const base = E.newState({ time:'2026-03-31T23:30' });
+    E.strain(base,6);
+    for (const report of [null,{minutes:1,stress:-3}]) {
+        const { state,notes } = E.applyReport(base,report,{autoPace:true,reply:'Ты проспал всю ночь.',elapsed:420});
+        assert.equal(state.time,'2026-04-01T06:30');
+        assert.equal(E.energyOf(state),6);
+        assert.equal(state.spent,false);
+        assert.equal(notes.filter(n => n.kind === 'stress').length,1);
+    }
+    const a = E.applyReport(base,{minutes:1},{trackerLine:{time:'2026-04-01T07:00'},reply:'Ты проснулся утром.'});
+    assert.equal(a.state.scene,1);
+    assert.equal(E.energyOf(a.state),6);
+    assert.equal(E.energyOf(base),0);
+});
+
+test('one known deadline caps both the clock and rest, even for short transitions', () => {
+    const base = E.newState({time:'2026-03-31T23:30'});
+    E.strain(base,6);
+    base.npcs.a = E.ensureNpc({name:'Ира',plan:{dueAt:'2026-04-01T00:15',known:true}});
+    const {state} = E.applyReport(base,{minutes:420,stress:-3},{autoPace:true,elapsed:420,reply:'Ты спал семь часов.'});
+    assert.equal(E.energyOf(state),1);
+    assert.equal(state.time,'2026-04-01T00:15');
+    base.npcs.a.plan.dueAt = '2026-03-31T23:33';
+    assert.equal(E.applyReport(base,{minutes:8},{autoPace:true}).state.time,'2026-03-31T23:33');
+});
+
+test('stale or invalid wall clock never rewinds the campaign, Russian timestamps parse', () => {
+    const s = E.newState({ time:'2026-04-01T02:15' });
+    for (const time of [s.time,'2026-04-01T01:15','2026-04-01T25:30','2027-04-01T08:30']) {
+        assert.equal(E.applyReport(s,{minutes:12},{trackerLine:{time}}).state.time,'2026-04-01T02:27');
+    }
+    assert.equal(E.parseTrackerLine('[🕐 1 апреля 2026 · 07:30 | 📍Дом | 🌤ясно]').time,'2026-04-01T07:30');
+});
+
+test('rest accumulates across adjacent replies only, excludes travel, NPC sleep and intentions', () => {
+    const s = E.newState();
+    E.strain(s,5);
+    for (const reply of ['Анна спала весь день.','Ты собираешься лечь спать.','Вы ехали на автобусе.']) {
+        assert.equal(E.applyReport(s,{minutes:180},{reply}).state.stress,5);
+    }
+    const part = state => E.applyReport(state,{minutes:30,stress:-2},{reply:'Вы отдыхали в тени.'}).state;
+    assert.equal(part(s).stress,5);
+    assert.equal(part(part(s)).stress,4);
+    assert.equal(part(E.applyReport(part(s),{minutes:3}).state).stress,5);
+});
+
+test('completed rest in prose works offline, quotation alone does not count', () => {
+    const s = E.newState({time:'2026-03-31T23:30'});
+    E.strain(s,6);
+    const {state} = E.applyReport(s,null,{reply:'Ты проспал 7 часов.'});
+    assert.equal(state.time,'2026-04-01T06:30');
+    assert.equal(state.stress,0);
+    assert.equal(E.applyReport(s,null,{reply:'«Ты проспал 7 часов»',elapsed:420}).state.stress,6);
+});
+
+test('helper cannot turn an NPC night into player rest, or spend the same rest twice', () => {
+    const s = E.newState();
+    E.strain(s,6);
+    for (const [quote, expected] of [['Мира спала всю ночь.',6],['Шото проспал всю ночь.',4]]) {
+        const report = {minutes:60, stress:-3, rest:{kind:'sleep',minutes:300,quote}};
+        assert.equal(E.applyReport(s,report,{reply:quote,userName:'Шото'}).state.stress,expected);
+    }
+});

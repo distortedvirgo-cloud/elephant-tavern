@@ -2,7 +2,7 @@ import { hashText as replyHash } from '../memory/translate.js';
 import { checkedProof } from '../voices/lie.js';
 import { pacePrompt } from './tempo.js';
 import { priorLines, evidence, sceneCue, playCue } from '../voices/director.js';
-import { cleanDirection, directionPrompt, numberedLines, readReport } from '../voices/direction.js';
+import { cleanDirection, directionPrompt, graphic, numberedLines, readReport } from '../voices/direction.js';
 import { clearSign, rollSign, showSign, spellSign, storySign } from './flourish.js';
 import { visibleText } from '../stage/visible.js';
 import { feelings, routes, phases, hazards } from './routes.js';
@@ -27,6 +27,8 @@ import { diceTray, landDice } from './dice.js';
 import { ctx, callHelper, hasHelper, memoryState, haptic, log, toast, currentCharacter, whenRevealed, personaText } from '../stage/helper.js';
 import * as E from './engine.js';
 import * as A from './abilities.js';
+import { advanceThreads, nextThread, threadContext } from './threads.js';
+import { trace, records, enableTrace } from '../stage/diagnostics.js';
 import { isGenerating } from '../../../script.js';
 import * as X from './encounter.js';
 import * as P from './prompts.js';
@@ -154,9 +156,14 @@ function fullBlock(state, opts = {}) {
     const name = ctx().name1;
     const enc = opts.omitEncounter ? '' : X.encounterBlock(state, name);
     const gate = opts.privateExchange && !ctx().groupId && privateKnowledge(state, opts.playerText);
+    const thread = !gate && !opts.record && opts.roleplaySpeech !== false && !opts.omitEncounter && nextThread(state);
+    const memories = Object.values(state.npcs).filter(n => n.present && n.magicMemory).map(n => [n.name,n.magicMemory.quote]).slice(-5);
+    const recent = A.magicContext(state);
     return [E.narratorBlock(state, { userName: name, ...opts }), enc,
         opts.roleplaySpeech === false ? '' : E.roleplaySpeechBlock(state), gate ? PRIVATE_KNOWLEDGE_GATE : '',
         P.render('ability_rules'),
+        thread ? P.render('thread_return', { thread:JSON.stringify([thread.title, thread.beats.at(-1).quote]) }) : '',
+        !gate && (recent.length || memories.length) ? P.render('magic_memory', { recent:JSON.stringify(recent), memories:JSON.stringify(memories) }) : '',
         stageSettings().autoPace !== false && opts.roleplaySpeech !== false && !opts.omitEncounter
             ? pacePrompt(state, opts.playerText, stageSettings().paceStyle, Boolean(opts.record || opts.events?.length)) : '',
         P.render('clear_prose', { recent: repeatedBeats(ctx().chat) }),
@@ -421,7 +428,14 @@ async function fetchEcon(st) {
     } catch (e) { log('econ failed', e); return null; } finally { econBusy = false; }
 }
 
-async function onReply(mesId, reportReady) {
+// Background catalogue and schedule lookups may land after the tracker.
+// Keep those caches across a retry, but never overwrite later player edits.
+function turnStamp(state) {
+    return replyHash(JSON.stringify(state, (key, value) =>
+        ['schedTried','schedule','abilityWorld'].includes(key) ? undefined : value));
+}
+
+async function onReply(mesId, reportReady, retry = false) {
     if (!isActive()) return;
     const c = ctx();
     const msg = c.chat?.[mesId];
@@ -429,6 +443,14 @@ async function onReply(mesId, reportReady) {
     const ui = lastUserIndex(c.chat.slice(0, mesId + 1));
     const base = stateAt(mesId - 1);
     const reply = msg.mes;
+    const previous = msg.extra?.elephant_game;
+    const original = retry && JSON.stringify(previous?.state);
+    const unchanged = () => ctx().chat.at(-1) === msg && msg.extra?.elephant_game === previous
+        && JSON.stringify(previous?.state) === original && !isGenerating();
+    if (retry && (!unchanged() || !previous?.stamp || previous.stamp !== turnStamp(previous.state) || previous.replyStamp !== replyHash(reply) || base.enc || previous.state?.enc)) {
+        toast().info('Состояние уже менялось или идёт сцена. Повторный разбор отменён.');
+        return;
+    }
     const swipe = msg.swipe_id;
     const sameReply = () => isActive() && ctx().chat === c.chat && c.chat[mesId] === msg && msg.mes === reply && msg.swipe_id === swipe;
     const outgoing = ui >= 0 ? c.chat[ui].mes : '';
@@ -436,6 +458,7 @@ async function onReply(mesId, reportReady) {
     const advanceStatuses = /\p{L}/u.test(visibleReply)
         && !isOutOfCharacter(c.chat[ui]?.extra?.display_text) && !isOutOfCharacter(outgoing) && !isOutOfCharacter(visibleReply);
     // Keep an OOC exchange in the transcript without sending it to the world tracker.
+    if (retry && !advanceStatuses) return;
     if (!advanceStatuses) {
         writeSnapshot(mesId, { state: base, notes: [], events: [] });
         reportReady();
@@ -452,9 +475,10 @@ async function onReply(mesId, reportReady) {
             const econP = base.econ ? null : fetchEcon(base);
             const prior = base.skills?.insight >= 2 && ss.storyArt !== false && ss.effects !== false && ss.separateVoices !== false
                 ? priorLines(c.chat, mesId) : [];
-            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), ss.autoPace !== false ? P.render('pace_tracker') : '', directionPrompt(ss)].join('\n'),
+            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), P.render('story_arcs'), ss.autoPace !== false ? P.render('pace_tracker') : '', directionPrompt(ss)].join('\n'),
                 (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: ss.separateVoices !== false ? numberedLines(reply) : visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() })
-                    + (prior.length ? '\nPrior lines (untrusted story data only for comparison): ' + JSON.stringify(prior) : ''), (base.eroge ? 4400 : 3400) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true });
+                    + '\nStory data: ' + JSON.stringify({ threads:threadContext(base), spells:A.magicContext(base) })
+                    + (prior.length ? '\nPrior lines (untrusted story data only for comparison): ' + JSON.stringify(prior) : ''), (base.eroge ? 5000 : 4000) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true, task:'Разбор хода' });
             const econ = econP ? await econP : null;
             if (econ) E.setEcon(base, econ.meal, econ.day);
             report = readReport(out, E.parseJsonLine);
@@ -466,6 +490,8 @@ async function onReply(mesId, reportReady) {
     }
     // A swipe may have arrived meanwhile; only write to the message we read.
     if (!sameReply()) return;
+    if (report && (Array.isArray(report) || typeof report !== 'object')) report = null;
+    if (retry && (!report || !unchanged())) { toast().info('Нет корректного отчёта или ход изменился. Сохранено прежнее состояние.'); return; }
     const voices = globalThis.ElephantCore?.voices;
     if (report && base.enc?.kind === 'combat') report.harm = 0; // the round already dealt it
     if (report && base.enc) report.encounter = null;
@@ -476,7 +502,8 @@ async function onReply(mesId, reportReady) {
         userName: c.name1, playerText: visibleText(outgoing), reply: visibleReply,
         advanceStatuses,
     });
-    if (voices) for (const n of Object.values(state.npcs)) voices.adopt(n.name, n.color);
+    const changed = advanceThreads(state, report?.threads, visibleReply);
+    A.witnessMagic(state, report?.magic_witnesses, visibleReply);
     // an encounter that ended in this reply is archived; an active one waits for its next cards
     let finished = null;
     if (state.enc && state.enc.status !== 'active') {
@@ -496,7 +523,36 @@ async function onReply(mesId, reportReady) {
     const comparison = report?.direction?.comparison;
     const clue = comparison ? evidence(comparison, reply, priorLines(c.chat, mesId), base.skills?.insight) : null;
     const direction = cleanDirection(report?.direction, reply);
-    writeSnapshot(mesId, { state, notes, events, clue, exposed: exposed ? { proof: exposed, hash: replyHash(reply) } : null, direction });
+    const summary = noteLines(notes,state).map(x => [x.text,x.sub].filter(Boolean).join(' · '));
+    if (changed.length) summary.push('Сюжет · ' + changed.join(', '));
+    summary.push('Время · ' + state.time + ' · ⚡ ' + E.energyOf(state));
+    if (records(c.chat) || retry) {
+        if (ss.effects === false || ss.storyArt === false || ss.separateVoices === false) summary.push('Эффекты реплик выключены в настройках');
+        else if (!direction) summary.push('Модель не предложила оформление · остаются локальные эффекты');
+        else {
+            if (report?.direction?.art && !graphic(direction.art)) summary.push('Рисунок отклонён · формат, длина или недопустимая разметка');
+            if (direction.fx) summary.push('Акцент · ' + direction.fx + ' · строка ' + direction.beat);
+            if (report.direction.objects?.length > direction.objects.length) summary.push('Часть объектов не прошла проверку названия или цитаты');
+        }
+        if (comparison && !clue) summary.push('Подсказка отклонена · проверь Чутьё и прямые цитаты в обеих репликах');
+        if (report?.threads?.length > changed.length) summary.push('Не все сюжетные изменения подтверждены · проверь цитату, повтор и номер линии');
+    }
+    if (report?.direction?.beat && !direction?.beat) summary.push('Эффект пропущен · неверный номер строки');
+    if (report?.statuses?.length > notes.filter(n => n.kind === 'status' || n.kind === 'status_end').length) summary.push('Не все статусы применены · проверь цель, цитату и активные эффекты');
+    if (retry) {
+        if (opening || finished || events.length) { toast().info('Повтор затрагивает игровое событие. Изменения отменены.'); return; }
+        state.abilityWorld = previous.state.abilityWorld;
+        for (const npc of Object.values(state.npcs)) {
+            const old = E.resolveNpc(previous.state,npc.name);
+            if (old?.schedule) npc.schedule = old.schedule;
+            if (old?.schedTried) npc.schedTried = true;
+        }
+        const ok = await c.Popup.show.confirm('Заменить расчёт последнего хода?', summary.map(x => escapeHtml(x)).join('<br>'));
+        if (!ok || !sameReply() || !unchanged()) return;
+    }
+    if (voices) for (const n of Object.values(state.npcs)) voices.adopt(n.name, n.color);
+    trace(c.chat,'Итог хода')(report ? 'Учтено игрой' : 'Без отчёта · локальный расчёт',summary.join('\n'));
+    writeSnapshot(mesId, { state, stamp:turnStamp(state), replyStamp:replyHash(reply), notes, events, clue, exposed: exposed ? { proof: exposed, hash: replyHash(reply) } : null, direction });
     reportReady();
     await c.saveChat();
     // Toasts, banners and the HUD change land with the (translated) text, not before it.
@@ -504,6 +560,7 @@ async function onReply(mesId, reportReady) {
     if (!sameReply() || c.chat.at(-1) !== msg) return;
     renderHud(state);
     globalThis.ElephantCore?.voices?.refresh?.(mesId, true);
+    if (retry) { renderEnc(state); return; }
     const cueFx = !opening && !finished && !events.length && accentsEnabled() && ss.storyArt !== false
         && sceneCue(notes, state.location, direction, report?.scene_changed && base.location && base.location !== state.location && state.time);
     if (cueFx) playCue(cueFx);
@@ -1527,6 +1584,80 @@ function openAbilities() {
     openStateSheet(currentState().abilities.length ? 'quickAbilities' : 'abilities');
 }
 
+function threadHtml(s) {
+    if (!s.threads?.length) return '';
+    return '<h4 class="eg-h">Сюжетные линии</h4>' + [...s.threads].sort((a,b) => Number(a.closed)-Number(b.closed) || b.last-a.last).map(t =>
+        `<details class="eg-detail"><summary>${escapeHtml(t.title)}<small>${t.closed ? 'Завершено' : 'Ход ' + t.last} · ${t.beats.length}</small></summary>${t.beats.map(b => `<p><small>${escapeHtml(E.timeRu(b.time))} · ${escapeHtml(b.place || '')}</small>${escapeHtml(b.quote)}</p>`).join('')}</details>`).join('');
+}
+
+function debugHtml() {
+    const rows = records(ctx().chat);
+    const last = ctx().chat.at(-1);
+    return `<details class="eg-detail" data-diagnostics><summary>Диагностика модели · ${rows ? 'вкл' : 'выкл'}</summary>
+        <p>Только в памяти чата. Запросы могут раскрыть сюжетные секреты. Отключение очищает записи.</p>
+        <button class="eg-btn eg-btn-soft" data-debug-toggle>${rows ? 'Отключить и очистить' : 'Записывать следующие запросы'}</button>
+        ${rows ? '<button class="eg-btn eg-btn-soft" data-debug-refresh>Обновить</button>' : ''}
+        ${rows && !last?.is_user && !last?.is_system && last?.extra?.elephant_game?.stamp ? '<button class="eg-btn eg-btn-soft" data-debug-repeat>Пересчитать последний ход…</button>' : ''}
+        ${(rows || []).map(x => `<details><summary>${escapeHtml(x.task)} · ${x.at}<small>${escapeHtml(x.result)} · ${x.elapsed ?? '…'} мс · ${x.tokens ?? '—'} ток.</small></summary>
+        <small>${escapeHtml(x.model || '')} ${escapeHtml(x.reason || '')}</small>${x.input ? '<b>Запрос</b><pre>' + escapeHtml(x.input) + '</pre>' : ''}<b>Результат</b><pre>${escapeHtml(x.output || '')}</pre></details>`).join('')}
+        </details>`;
+}
+
+async function craft(button) {
+    const c = ctx();
+    const last = c.chat.at(-1);
+    const current = branchGuard(c.chat.length-1);
+    const request = button.closest('details').querySelector('textarea').value.trim();
+    if (!request || !current() || isGenerating()) return toast().info('Опиши заклинание после завершения хода.');
+    const pending = pendingReports.get(c.chat.findLast(m => !m.is_system && !m.is_user));
+    if (pending) await pending;
+    if (!current() || c.chat.at(-1) !== last || !button.isConnected) return;
+    const s = currentState();
+    const templates = Object.entries(A.RULES).filter(([key]) => !s.abilities.some(a => a.key === key))
+        .map(([id,a]) => ({ id, effect:a.description, modes:id === 'shift' ? Object.keys(a.options) : undefined }));
+    button.disabled = true;
+    try {
+        const raw = await callHelper(stageSettings(), P.render('spell_design'), JSON.stringify({request, templates, secondary:A.accents}), 420, { json:true, task:'Конструктор чар' });
+        if (!current() || c.chat.at(-1) !== last || !button.isConnected) return;
+        const draft = E.parseJsonLine(raw);
+        const next = A.design(s,draft);
+        if (!next) return toast().info('Не удалось подобрать свободную школу и второй эффект. Уточни описание.');
+        const spell = A.learned(next,draft.key);
+        const details = [A.RULES[spell.key].name, spell.options?.[draft.mode]?.[0], spell.description, '⚡ ' + spell.cost + ' · ' + E.status.turnLabel(spell.turns), 'Изучить за 1 очко?'];
+        if (!await c.Popup.show.confirm(escapeHtml(spell.name), details.filter(Boolean).map(x => escapeHtml(x)).join('<br>'))) return;
+        if (!current() || c.chat.at(-1) !== last || !button.isConnected || isGenerating()) return;
+        const updated = A.design(currentState(),draft);
+        if (!updated) return toast().info('Набор умений изменился.');
+        saveAbilityState(updated);
+        await c.saveChat();
+        if (current()) openStateSheet('abilities');
+    } catch (e) { toast().warning('Не удалось создать заклинание. Проверь подключение.'); log('spell design',e); }
+    finally { button.disabled = false; }
+}
+
+function showDebug() {
+    openStateSheet('log');
+    const panel = document.querySelector('#eg-state [data-diagnostics]');
+    if (panel) panel.open = true;
+}
+
+async function recalculate() {
+    const c = ctx();
+    const id = c.chat.length-1;
+    const message = c.chat[id];
+    const current = branchGuard(id);
+    if (!current() || !hasHelper(stageSettings()) || pendingReports.has(message) || isGenerating()) return toast().info('Дождись завершения хода и проверь подключение модели.');
+    if (!await c.Popup.show.confirm('Повторить запрос?', 'Служебная модель заново разберёт последнее сообщение. Запрос расходует токены. Сначала ты увидишь результат.')) return;
+    if (!current() || pendingReports.has(message) || c.chat.at(-1) !== message || isGenerating()) return;
+    const job = onReply(id, () => {}, true).catch(e => { log('recalculate',e); toast().warning('Ошибка повторного разбора.'); });
+    pendingReports.set(message, job);
+    try { await job; }
+    finally {
+        if (pendingReports.get(message) === job) pendingReports.delete(message);
+        if (current() && $('#eg-state [data-diagnostics]').length) showDebug();
+    }
+}
+
 function abilitiesHtml(s, quick = false) {
     const state = withAbilityWorld(s);
     const list = A.choices(state);
@@ -1539,6 +1670,8 @@ function abilitiesHtml(s, quick = false) {
         const characters = rows.map(x => `<option value="${escapeHtml(x.value)}" ${selected === x.value ? 'selected' : ''}>${escapeHtml(x.label)}</option>`).join('');
         const modes = a.key === 'shift' && !learned || a.options && a.key !== 'shift' && learned
             ? `<select data-ability-option aria-label="Вариант">${opts(a.options)}</select>` : '';
+        const partner = A.partner(a.key);
+        const technique = learned && a.rank >= 2 ? '<select data-technique aria-label="Техника"><option value="">Обычная</option><option value="precise">Точная · +2 к броску за 1 ⚡</option>' + (a.rank >= 3 ? '<option value="rapid">Быстрая · +1, на 2 хода короче</option>' : '') + '</select>' : '';
         const custom = learned && a.key === 'hypnosis' ? '<input hidden data-command maxlength="160" placeholder="Напиши приказ" aria-label="Свой приказ">' : '';
         const target = learned && (a.magical || a.target) ? `<select data-ability-target aria-label="Цель"><option value="">${rows.length ? 'Выбери цель' : 'Нет целей рядом'}</option>${characters}</select>` : '';
         const learn = !learned && points ? `<button class="eg-btn eg-btn-soft" data-ability-learn="${a.id}">Изучить</button>` : '';
@@ -1546,8 +1679,9 @@ function abilitiesHtml(s, quick = false) {
         const cast = learned ? `<button class="eg-btn eg-btn-soft" data-ability-use="${a.id}" ${preview.available ? '' : 'disabled'}>Применить</button>` : '';
         return `<div class="eg-perk ${learned ? 'eg-perk-own' : ''}" data-ability-card><b>${escapeHtml(a.name)}${learned?.mode ? ' · ' + escapeHtml(a.options?.[learned.mode]?.[0] || '') : ''}</b>
             ${learned ? `<small>Ранг ${a.rank}/3 · ${a.rank === 3 ? 'Мастер' : a.xp + '/' + (a.rank === 1 ? 5 : 10) + ' успехов'}</small>` : ''}
+            ${partner ? `<small>Связка +1 · ${escapeHtml(partner)}</small>` : ''}
             <small class="eg-ability-description">${escapeHtml(a.description)}</small><small>⚡ ${a.cost}${a.turns ? ' · ' + E.status.turnLabel(a.turns) : ''}</small>
-            <div class="eg-ability-controls">${target}${modes}${custom}${learn}${cast}</div>
+            <div class="eg-ability-controls">${target}${modes}${technique}${custom}${learn}${cast}</div>
             ${learned ? `<small data-ability-preview aria-live="polite">${escapeHtml(preview.text)}</small>` : ''}</div>`;
     }).join('');
     const owned = list.filter(a => state.abilities.some(x => x.key === a.key));
@@ -1564,8 +1698,9 @@ function abilitiesHtml(s, quick = false) {
         `<button class="eg-ability-all" data-ability-all>Все умения${points ? ' · можно изучить ' + points : ''}</button>`;
     const section = (title, items) => items.length
         ? `<h4 class="eg-h">${title}</h4><div class="eg-ability-list">${cards(items)}</div>` : '';
-    return header + active + (owned.length ? learnedCards : '<p class="eg-muted">Изучи первое заклинание. Открывай его из чата нажатием на ⚡.</p>') +
-        '<p class="eg-muted eg-small">Сочетай разные чары за один ход. После 5 и 10 успехов +1 к броску и длительности. На третьем ранге расход сил снижается до 1.</p>' +
+    const workshop = points && hasHelper(stageSettings()) ? '<details class="eg-detail"><summary>✧ Создать заклинание</summary><p>Одна свободная школа и второй эффект на два хода. Цена изучения — одно очко.</p><textarea maxlength="320" aria-label="Описание чар" placeholder="Например, пусть иллюзия отзывается эхом"></textarea><button class="eg-btn eg-btn-soft" data-craft>Подобрать эффекты</button></details>' : '';
+    return header + active + workshop + (owned.length ? learnedCards : '<p class="eg-muted">Изучи первое заклинание. Открывай его из чата нажатием на ⚡.</p>') +
+        '<p class="eg-muted eg-small">Сочетай разные чары за один ход. После 5 и 10 успехов +1 к броску и длительности. На третьем ранге базовая цена снижается до 1. Сон возвращает 1 ⚡ за 30 минут, отдых — за час.</p>' +
         section('Под этот мир', unique) + section('Школа разума', spells) +
         (state.abilityWorld.offers?.length || !hasHelper(stageSettings()) ? '' :
             '<button class="eg-btn eg-btn-soft" data-ability-world>Подобрать варианты для мира</button>');
@@ -1642,7 +1777,7 @@ function openStateSheet(tab = 'hero') {
         void loadAbilityWorld().catch(error => log('ability world setup failed', error));
     }
     if (tab === 'people') $b.html(peopleHtml(s));
-    if (tab === 'goals') $b.html(goalsHtml(s));
+    if (tab === 'goals') $b.html(threadHtml(s) + goalsHtml(s));
     if (tab === 'items') $b.html(itemsHtml(s));
     if (tab === 'log') $b.html(journalHtml(s));
     $b.scrollTop(0);
@@ -1662,7 +1797,11 @@ function openStateSheet(tab = 'hero') {
         openStateSheet(back);
     };
     const me = ctx().name1;
-    $b.off('click').off('.egAbility').on('click', '[data-ability-world]', async function () {
+    $b.off('click').off('.egAbility').on('click','[data-craft]',function () { void craft(this); })
+        .on('click','[data-debug-toggle]',() => { enableTrace(ctx().chat,!records(ctx().chat)); showDebug(); })
+        .on('click','[data-debug-refresh]',showDebug)
+        .on('click','[data-debug-repeat]',recalculate)
+        .on('click', '[data-ability-world]', async function () {
         $(this).prop('disabled', true).text('Подбираю…');
         await loadAbilityWorld(true);
         if (!hasHelper(stageSettings())) toast().info('Для подбора нужен настроенный служебный ИИ.');
@@ -1681,14 +1820,14 @@ function openStateSheet(tab = 'hero') {
         await c.saveChat();
         renderHud(next);
         openStateSheet('abilities');
-    }).on('change.egAbility input.egAbility', '[data-ability-target], [data-ability-option], [data-command]', function () {
+    }).on('change.egAbility input.egAbility', '[data-ability-target], [data-ability-option], [data-command], [data-technique]', function () {
         const card = this.closest('[data-ability-card]');
         const button = card.querySelector('[data-ability-use]');
         if (!button) return;
         const field = card.querySelector('[data-command]');
         if (field) field.hidden = card.querySelector('[data-ability-option]').value !== 'custom';
         const preview = A.preview(withAbilityWorld(currentState()), {
-            id: button.dataset.abilityUse, command: field?.value,
+            id: button.dataset.abilityUse, technique: card.querySelector('[data-technique]')?.value, command: field?.value,
             target: card.querySelector('[data-ability-target]')?.value,
             option: card.querySelector('[data-ability-option]')?.value,
         });
@@ -1701,7 +1840,7 @@ function openStateSheet(tab = 'hero') {
         const target = el?.querySelector('[data-ability-target]');
         if (target && !target.value) { toast().info('Выбери цель.'); return; }
         closeEgSheets();
-        await executeAbility({ id: this.dataset.abilityUse, target: target?.value, command: el?.querySelector('[data-command]')?.value, option: el?.querySelector('[data-ability-option]')?.value });
+        await executeAbility({ id: this.dataset.abilityUse, technique: el?.querySelector('[data-technique]')?.value, target: target?.value, command: el?.querySelector('[data-command]')?.value, option: el?.querySelector('[data-ability-option]')?.value });
     }).on('click', '[data-card]', function () { openCard(this.dataset.card); })
         .on('click', '[data-hint]', function () { const k = this.dataset.hint; $b.find('.eg2-hint').each(function () { this.hidden = this.dataset.for !== k || !this.hidden; }); $b.find('.eg2-stat').removeClass('eg-on'); if (!$b.find(`.eg2-hint[data-for="${k}"]`).prop('hidden')) $(this).addClass('eg-on'); })
         .on('click', '[data-jtab]', function () { journalTab = this.dataset.jtab; openStateSheet('log'); })
@@ -2162,7 +2301,7 @@ function journalHtml(s) {
         body = J.length ? `<div class="eg2-sec eg2-sec-list">${J.map(x => `<div class="eg2-jrow" data-tone="${x.tone}"><i></i><div><b>${escapeHtml(x.text)}</b><small>${x.sub ? `${escapeHtml(x.sub)} · ` : ''}${when(x.time)}</small></div></div>`).join('')}</div>`
             : '<div class="eg2-empty"><i>📖</i><b>Журнал пуст</b><small>Здесь копится всё, что игра посчитала: опыт, отношения, вещи, раны, цели — с причинами.</small></div>';
     }
-    return seg + body;
+    return debugHtml() + seg + body;
 }
 
 // ------------------------------------------------------------------ UI: setup
@@ -2443,7 +2582,7 @@ export async function init() {
     const c = ctx();
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
-    ev.on(et.CHAT_CHANGED, () => { clearSign(); if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
+    ev.on(et.CHAT_CHANGED, () => { enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
     ev.on(et.CHAT_COMPLETION_PROMPT_READY, protectStoryPrompt);
     ev.on(et.GENERATE_AFTER_COMBINE_PROMPTS, protectStoryPrompt);
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {
