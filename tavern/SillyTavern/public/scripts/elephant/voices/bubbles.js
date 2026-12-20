@@ -246,7 +246,7 @@ function decorate(root, m, c, live) {
             fragment.append(block);
             i++;
             if (beat && beat.index === i - 1) block.dataset.beat = beat.fx;
-            if (!art || direction?.beat !== i || !aligned || !direction.art) continue;
+            if (!art || direction?.artBeat !== i || !aligned || !direction.art) continue;
             const picture = graphic(direction.art);
             if (!picture) continue;
             if (!direction.overlay) {

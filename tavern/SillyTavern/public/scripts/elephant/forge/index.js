@@ -9,7 +9,7 @@
  * model gets their exact character/copyright tags.
  */
 import { oai_settings, promptManager } from '../../openai.js';
-import { ctx, toast, haptic, log } from '../stage/helper.js';
+import { ctx, toast, haptic, log, requestCompletion } from '../stage/helper.js';
 import { buildForgePrompt, forgeSpeechFields, NONVERBAL, parseForgeCard } from './speech.js';
 import { forgePreset } from './preset.js';
 import { power_user } from '../../power-user.js';
@@ -30,14 +30,8 @@ function textModel() {
 }
 
 async function complete(model, user, maxTokens, sampling = { temperature: 0.9 }) {
-    const res = await fetch('/api/elephant/complete', {
-        method: 'POST',
-        headers: ctx().getRequestHeaders(),
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: user }], max_tokens: maxTokens, ...sampling, json: true }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || `Ошибка модели (${res.status})`);
-    return String(data.content || '');
+    const messages = [{ role:'system', content:SYSTEM }, { role:'user', content:user }];
+    return requestCompletion({ model, messages, maxTokens, sampling, json:true, task:'Генератор карточек' });
 }
 
 async function drawAvatar(card) {

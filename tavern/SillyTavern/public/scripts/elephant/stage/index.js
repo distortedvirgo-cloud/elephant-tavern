@@ -736,7 +736,7 @@ async function readScene(mesId, { force = false } = {}) {
             const swipe = msg.swipe_id;
             const instructions = directionPrompt(s);
             const out = await callHelper(s, 'You are a precise scene classifier. Output only JSON.',
-                scenePrompt({ message: s.separateVoices !== false ? numberedLines(String(msg.mes).slice(0, 4000), 4000) : String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true });
+                scenePrompt({ message: s.separateVoices !== false ? numberedLines(String(msg.mes).slice(0, 4000), 4000) : String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true, task: 'Оформление сцены' });
             const parsed = readReport(out, parseSceneJson);
             await whenRevealed();
             if (ctx().chat?.[mesId] !== msg || msg.mes !== original || msg.swipe_id !== swipe) return;

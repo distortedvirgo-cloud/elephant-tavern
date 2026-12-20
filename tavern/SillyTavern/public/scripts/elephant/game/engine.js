@@ -393,8 +393,9 @@ function routineCrossing(state, before) {
 }
 
 export function cleanSchedule(list) {
-    return (Array.isArray(list) ? list : []).slice(0, 10).map(e => ({
-        days: DAY_RE[e?.days] ? e.days : 'all',
+    // Up to eight blocks each for weekdays and weekends.
+    return (Array.isArray(list) ? list : []).slice(0, 16).map(e => ({
+        days: Object.hasOwn(DAY_RE, e?.days) ? e.days : 'all',
         from: String(e?.from || '').slice(0, 5), to: String(e?.to || '').slice(0, 5),
         where_ru: String(e?.where_ru || '').slice(0, 40), doing_ru: String(e?.doing_ru || '').slice(0, 60), doing_en: String(e?.doing_en || '').slice(0, 100),
         busy: Boolean(e?.busy),

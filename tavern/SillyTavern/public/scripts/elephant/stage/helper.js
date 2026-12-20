@@ -41,7 +41,6 @@ export async function loadHelperModels() {
  *   3. the main model, if allowed.
  */
 export async function callHelper(settings, systemText, userText, maxTokens = 400, { json = false, requireComplete = false, image = '', task = 'Служебная модель' } = {}) {
-    const c = ctx();
     const clean = value => {
         const text = String(value ?? '').trim();
         return json && text.startsWith('<') ? withoutDrafts(text).trim() : text;
@@ -52,38 +51,42 @@ export async function callHelper(settings, systemText, userText, maxTokens = 400
             ? [{ type: 'text', text: userText }, { type: 'image_url', image_url: { url: image } }]
             : userText },
     ];
-    const finish = trace(c.chat, task, messages[0].content + '\n\n' + userText);
+    const profileId = settings.helperModel ? '' : helperProfileId(settings);
+    return requestCompletion({ messages, maxTokens, task, model:settings.helperModel, profileId, json,
+        allowMain:settings.allowMainModel, requireComplete, clean });
+}
+
+// Shared transport. Callers keep their own prompt templates and model precedence.
+export async function requestCompletion({ messages, maxTokens, model, profileId, task, json, allowMain, sampling = {},
+    requireComplete = true, clean = text => String(text ?? '').trim() }) {
+    const c = ctx();
+    const input = messages.map(m => typeof m.content === 'string' ? m.content
+        : m.content.filter(p => p.type === 'text').map(p => p.text).join('\n')).join('\n\n');
+    const finish = trace(c.chat, task, input);
     let data;
-    async function request() {
-        if (settings.helperModel) {
+    try {
+        if (model) {
             const res = await fetch('/api/elephant/complete', {
                 method: 'POST',
                 headers: c.getRequestHeaders(),
-                body: JSON.stringify({ model: settings.helperModel, messages, max_tokens: maxTokens, temperature: 0.3, json }),
+                body: JSON.stringify({ temperature:0.3, ...sampling, model, messages, max_tokens:maxTokens, json }),
             });
             data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.message || `helper: ${res.status}`);
-            if (requireComplete && ['length', 'max_tokens'].includes(data.finish_reason)) throw new Error('helper-response-truncated');
-            return data.content;
-        }
-        const profileId = helperProfileId(settings);
-        if (profileId && c.ConnectionManagerRequestService) {
+        } else if (profileId && c.ConnectionManagerRequestService) {
             const res = await c.ConnectionManagerRequestService.sendRequest(profileId, messages, maxTokens, {
-                stream: false,
-                extractData: true,
-                includePreset: false,
-                includeInstruct: true,
+                stream:false, extractData:true, includePreset:false, includeInstruct:true,
             });
-            if (requireComplete && ['length', 'max_tokens'].includes(res?.finishReason)) throw new Error('helper-response-truncated');
-            data = { model:profileId, finish_reason:res?.finishReason, usage:res?.usage };
-            return typeof res === 'string' ? res : res?.content;
+            data = { model:profileId, finish_reason:res?.finishReason ?? res?.finish_reason, usage:res?.usage,
+                content:typeof res === 'string' ? res : res?.content };
+        } else {
+            if (!allowMain) throw new Error('no-helper');
+            data = { content:await c.generateRaw({ prompt:messages, responseLength:maxTokens }) };
         }
-        if (!settings.allowMainModel) throw new Error('no-helper');
-        return c.generateRaw({ prompt: messages, responseLength: maxTokens });
-    }
-    try {
-        const reply = clean(await request());
-        finish(reply ? 'Получен ответ' : 'Пустой ответ', reply, data);
+        if (requireComplete && ['length','max_tokens'].includes(data.finish_reason)) throw new Error('helper-response-truncated');
+        const reply = clean(data.content);
+        if (!reply) throw new Error('helper-empty-response');
+        finish('Получен ответ', reply, data);
         return reply;
     } catch (error) {
         finish(error.message, data?.content, data);

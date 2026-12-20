@@ -60,3 +60,32 @@ test('structured helper separates reasoning from final JSON and supplies the edi
     const text = await callHelper({ allowMainModel: true }, 'tracker', 'scene', 500, { json: true });
     assert.deepEqual(JSON.parse(text), { npcs: [] });
 });
+
+test('separate weekend routines retain their last evening block', () => {
+    const schedule = E.cleanSchedule(['weekdays', 'weekend'].flatMap(days =>
+        Array.from({ length: 6 }, (_, i) => ({ days, from: String(i * 4).padStart(2, '0') + ':00',
+            to: String((i + 1) * 4 % 24).padStart(2, '0') + ':00' }))));
+    assert.equal(E.activityAt({ schedule }, '2026-03-29T21:15')?.days, 'weekend');
+});
+
+test('profile completions report truncation and never return partial data to memory', async t => {
+    const { requestCompletion } = await import('../public/scripts/elephant/stage/helper.js');
+    const { enableTrace, records } = await import('../public/scripts/elephant/stage/diagnostics.js');
+    const prev = globalThis.SillyTavern;
+    t.after(() => { globalThis.SillyTavern = prev; });
+    const chat = [];
+    enableTrace(chat, true);
+    let response;
+    globalThis.SillyTavern = { getContext: () => ({ chat, ConnectionManagerRequestService: { sendRequest: async () => response } }) };
+    const run = () => requestCompletion({ profileId:'profile', maxTokens:200, task:'Память', messages:[{ role:'user', content:'test' }] });
+    for (const reason of [{ finishReason:'length' }, { finish_reason:'max_tokens' }]) {
+        response = { ...reason, content:'partial', usage:{ total_tokens:213 } };
+        await assert.rejects(run, /helper-response-truncated/);
+        assert.equal(records(chat)[0].tokens, 213);
+        assert.equal(records(chat)[0].reason, Object.values(reason)[0]);
+    }
+    response = '  ';
+    await assert.rejects(run, /helper-empty-response/);
+    response = ' complete ';
+    assert.equal(await run(), 'complete');
+});

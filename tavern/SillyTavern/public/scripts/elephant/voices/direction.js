@@ -37,14 +37,18 @@ export function cleanDirection(raw, source) {
     if (!raw || typeof raw !== 'object') return null;
     const cast = Array.isArray(raw.cast) ? raw.cast.slice(0, 60).map(name =>
         typeof name === 'string' && /^[\p{L}\p{M}\p{N} .’'_-]{1,48}$/u.test(name) ? name.trim() : '') : [];
-    const index = typeof raw.beat === 'string' && /^\d{1,2}$/.test(raw.beat.trim()) ? Number(raw.beat) : raw.beat;
-    const beat = Number.isInteger(index) && index >= 1 && index <= 60 ? index : 0;
+    function ordinal(value) {
+        const n = typeof value === 'string' && /^\d{1,2}$/.test(value.trim()) ? Number(value) : value;
+        return Number.isInteger(n) && n >= 1 && n <= 60 ? n : 0;
+    }
+    const beat = ordinal(raw.beat);
+    const artBeat = ordinal(raw.artBeat) || beat;
     const effect = typeof raw.fx === 'string' ? raw.fx.trim().toLowerCase() : '';
     const fx = ['whisper','shout','signal','thought','reveal','fear','warm','cold','hypnosis','stammer','memory'].includes(effect) ? effect : '';
     const art = typeof raw.art === 'string' && raw.art.length <= 1800 ? raw.art : '';
     const focus = typeof raw.focus === 'string' && raw.focus.length <= 48 && source.includes(raw.focus) ? raw.focus.trim() : '';
     const impact = ['glass','strike','venom','freeze','blackout'].includes(raw.impact) ? raw.impact : '';
-    return { hash: hashText(source), focus, impact, cast, beat, fx, art, objects: sceneObjects(raw.objects, source), overlay: raw.overlay === true };
+    return { hash: hashText(source), focus, impact, cast, beat, artBeat, fx, art, objects: sceneObjects(raw.objects, source), overlay: raw.overlay === true };
 }
 
 // Graphics are rebuilt from a small XML vocabulary. No parsed element, stylesheet,

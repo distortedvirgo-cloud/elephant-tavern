@@ -26,7 +26,7 @@ import {
     keepSpeechColours,
 } from './translate.js';
 import { redactStoryForSummary } from '../game/story-memory.js';
-import { personaText } from '../stage/helper.js';
+import { personaText, requestCompletion } from '../stage/helper.js';
 
 export const MODULE = 'elephant_memory';
 const KEY_LONGTERM = 'elephant_memory_longterm';
@@ -420,30 +420,9 @@ async function callModel(systemText, userText, role = 'helper', maxTokensOverrid
         { role: 'system', content: literal ? systemText : subst(systemText) },
         { role: 'user', content: literal ? userText : subst(userText) },
     ];
-    let out;
-    const coreModel = c.extensionSettings?.elephant_stage?.helperModel;
-    if (!profileId && coreModel) {
-        // Elephant Core: the shared helper model, called by the app's server.
-        const res = await fetch('/api/elephant/complete', {
-            method: 'POST',
-            headers: c.getRequestHeaders(),
-            body: JSON.stringify({ model: coreModel, messages, max_tokens: maxTokens, temperature: 0.3, json }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.message || `helper: ${res.status}`);
-        out = data.content;
-    } else if (profileId && c.ConnectionManagerRequestService) {
-        const res = await c.ConnectionManagerRequestService.sendRequest(profileId, messages, maxTokens, {
-            stream: false,
-            extractData: true,
-            includePreset: false,
-            includeInstruct: true,
-        });
-        out = typeof res === 'string' ? res : res?.content;
-    } else {
-        out = await c.generateRaw({ prompt: messages, responseLength: maxTokens });
-    }
-    out = cleanText(out);
+    const model = profileId ? '' : c.extensionSettings?.elephant_stage?.helperModel;
+    const task = role === 'translator' ? 'Перевод' : role === 'critic' ? 'Проверка памяти' : 'Память';
+    const out = await requestCompletion({ model, profileId, messages, maxTokens, json, task, allowMain:true, clean:cleanText });
     warnIfTruncated(out, maxTokens, role);
     return out;
 }

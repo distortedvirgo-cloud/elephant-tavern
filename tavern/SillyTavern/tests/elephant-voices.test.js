@@ -136,3 +136,16 @@ test('recover misplaced helper illustrations, preserve explicit nested fields', 
         assert.deepEqual(direction.objects,[]);
     }
 });
+
+test('art can illustrate the display while a later speaker whispers', () => {
+    const source = 'Train\nDisplay\nWait!';
+    const raw = { beat: 3, fx: 'whisper', art: '<svg></svg>' };
+    const d = cleanDirection({ ...raw, artBeat: '2' }, source);
+    assert.equal(d.artBeat, 2);
+    assert.equal(d.beat, 3);
+    assert.equal(d.fx, 'whisper');
+    assert.deepEqual(cleanDirection(d, source), d);
+    for (const artBeat of [undefined, -1, 61, '2nd', 1.5]) {
+        assert.equal(cleanDirection({ ...raw, artBeat }, source).artBeat, 3);
+    }
+});
