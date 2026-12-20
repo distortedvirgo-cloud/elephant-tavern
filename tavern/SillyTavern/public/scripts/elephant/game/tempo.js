@@ -14,10 +14,12 @@ export function nextBeat(state, report, cut) {
 
 // Only deadlines known to the player can interrupt a transition. Hidden plans
 // advance normally and leave evidence via advanceNpcPlans.
-export function cutLimit(state, text = '', contested = false) {
+export function cutLimit(state, text = '', contested = false, { completedRest = false } = {}) {
     if (contested || state.enc?.status === 'active' || closeUp.test(text) || ooc.test(text) || text.includes('?')) return 0;
     const people = Object.values(state.npcs || {});
-    if (listOf(state).length || people.some(n => n.present && listOf(n).length)) return 0;
+    // Keep timed statuses in close-up when planning the next scene. If the
+    // story has already shown rest, count its time, still respecting deadlines.
+    if (!completedRest && (listOf(state).length || people.some(n => n.present && listOf(n).length))) return 0;
     let limit = 1440;
     for (const { plan } of people) {
         if (!plan?.known || !plan.dueAt || plan.completedAt) continue;

@@ -1401,7 +1401,6 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     const learner = hasPerk(s, 'fast_learner') ? 1 : 0;
     // A new scene starts with a scene change or a big jump in time; the intimacy pace counts per scene.
     const requested = Number.isInteger(elapsed) && elapsed >= 10 && elapsed <= 1440 ? elapsed : 0;
-    const limit = autoPace || requested ? cutLimit(state, playerText, contested) : 1440;
     const tracked = trackerLine?.time;
     const jump = tracked && formatIso(parseTime(tracked)) === tracked ? (parseTime(tracked) - parseTime(s.time)) / 60000 : 0;
     const estimate = Number(report?.minutes ?? 5);
@@ -1410,6 +1409,8 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     const stated = prose.match(/(?:^|[.!?]\s+)(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|отдыхал[аи]?|slept|rested)\s+(?:for\s+)?(\d{1,3})\s*(час|минут|hour|minute)/iu);
     const explicit = stated ? Number(stated[1]) * (/час|hour/iu.test(stated[2]) ? 60 : 1) : 0;
     const duration = requested || (explicit && explicit <= 1440 ? explicit : jump > 0 && jump <= 1440 ? jump : inferred);
+    const completedRest = restCredit(report, prose, duration, playerText, state.enc || contested, userName) > 0;
+    const limit = autoPace || requested ? cutLimit(state, playerText, contested, { completedRest }) : 1440;
     const minutes = Math.min(duration, limit || 5);
     const cut = minutes >= 10 && (requested || minutes >= 60 || report?.scene_changed) ? minutes : 0;
     if (autoPace || requested) s.tempo = nextBeat(state, { ...report, minutes }, cut);

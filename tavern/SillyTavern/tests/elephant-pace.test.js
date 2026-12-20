@@ -105,3 +105,30 @@ test('helper cannot turn an NPC night into player rest, or spend the same rest t
         assert.equal(E.applyReport(s,report,{reply:quote,userName:'Шото'}).state.stress,expected);
     }
 });
+
+test('completed sleep and rest count despite active magic, with one tick per reply', () => {
+    for (const npc of [true,false]) {
+        const base = E.ensureState(E.newState({time:'2026-03-31T23:30'}));
+        base.npcs.a = E.ensureNpc({name:'Анна',present:true});
+        E.strain(base,4);
+        E.status.addAbility(npc ? base.npcs.a : base, 'empathy', {left:2});
+        assert.equal(cutLimit(base),0);
+        for (const [kind,quote,minutes,time,energy] of [
+            ['sleep','Ты проспал семь часов.',420,'2026-04-01T06:30',6],
+            ['rest','Ты спокойно отдыхал в кресле ровно час.',60,'2026-04-01T00:30',3],
+        ]) {
+            const report = {minutes,stress:0,rest:{kind,minutes,quote}};
+            const {state} = E.applyReport(base,report,{autoPace:true,reply:quote});
+            assert.equal(state.time,time);
+            assert.equal(E.energyOf(state),energy);
+            assert.equal((npc ? state.npcs.a : state).statuses[0].left,1);
+            const blocked = E.applyReport(base,report,{autoPace:true,contested:true,reply:quote});
+            assert.equal(blocked.state.time,'2026-03-31T23:35');
+            assert.equal(E.energyOf(blocked.state),2);
+        }
+        base.npcs.a.plan = {known:true,dueAt:'2026-04-01T00:15'};
+        const limited = E.applyReport(base,{minutes:420},{autoPace:true,reply:'Ты проспал семь часов.'});
+        assert.equal(limited.state.time,'2026-04-01T00:15');
+        assert.equal(E.energyOf(limited.state),3);
+    }
+});
