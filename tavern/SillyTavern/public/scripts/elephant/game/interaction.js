@@ -37,16 +37,20 @@ export function scenePlay(s, report, reply, objects = []) {
         play.news = [...play.news.filter(item => item.quote !== quote), { quote, place:id, until:s.turn + 6 }].slice(-6);
     }
     if (s.enc) return;
+    const removed = new Set();
     for (const change of list(raw.props, 4)) {
         const name = key(text(change?.name));
         const quote = evidence(change?.quote);
         const item = play.props.find(p => key(p.name) === name);
-        if (!item || !quote || !key(quote).includes(name)) continue;
-        if (change.removed === true) play.props = play.props.filter(p => p !== item);
-        else Object.assign(item, { quote, turn:s.turn });
+        if (!name || !quote || !key(quote).includes(name)) continue;
+        if (change.removed === true) {
+            removed.add(name);
+            play.props = play.props.filter(p => p !== item);
+        } else if (item) Object.assign(item, { quote, turn:s.turn });
     }
     for (const item of objects) {
         const name = key(item.name);
+        if (removed.has(name)) continue;
         const fact = list(raw.props, 4).find(p => key(text(p?.name)) === name && evidence(p.quote)
             && key(p.quote).includes(key(item.quote)));
         if (fact?.removed === true || !safe(item.name) || !safe(item.quote) || !safe(item.excerpt)) continue;
@@ -132,11 +136,19 @@ export function approaches(n) {
 }
 
 // One evidenced response per person per turn. A refusal needs a new, unsolicited invitation.
-export function court(n, input, s, reply, restricted) {
+export function court(n, input, s, reply, restricted, present = []) {
     const signal = input?.bond;
     const quote = text(signal?.quote, 200);
     if (!quote || quote.length < 4 || !reply.includes(quote)
         || !['support','mutual','invite','pause','pressure'].includes(signal.kind)) return;
+    // With multiple speakers an unlabelled line cannot identify who reciprocated.
+    // Accept a single unambiguous name or alias. Withdrawal always takes priority.
+    if (present.length > 1 && !['pause','pressure'].includes(signal.kind)) {
+        const words = ' ' + key(quote) + ' ';
+        const named = present.filter(person => [person.name, ...(person.aliases || [])]
+            .some(name => key(name) && words.includes(' ' + key(name) + ' ')));
+        if (named.length !== 1 || named[0] !== n) return;
+    }
     const c = n.court ??= { moments:[] };
     const objection = text(signal.concern, 130);
     if (objection && quote.includes(objection)) c.concern = objection;

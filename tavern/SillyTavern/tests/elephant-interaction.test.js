@@ -204,3 +204,54 @@ test('a card draw commits on sending, honours the chosen risk and survives reloa
     assert.equal(commitTask(loaded,draft),false);
     assert.deepEqual(loaded.play.result,s.play.result);
 });
+
+test('in a group only the clearly identified speaker earns a relationship moment', () => {
+    const s = fresh();
+    const update = (quote) => {
+        const npcs = ['Ли', 'Мира'].map(name => ({ name, present:true, bond:{ kind:'mutual', quote } }));
+        return E.applyReport(s, { npcs }, { reply:quote }).state.npcs;
+    };
+    const people = update('Мира тихо отвечает взаимностью.');
+    assert.equal(people['мира'].court.moments.length, 1);
+    assert.ok(!people['ли'].court);
+    for (const quote of ['«И ты мне!»', 'Ли и Мира смеются.', 'Лилия отвечает.']) {
+        assert.ok(Object.values(update(quote)).every(n => !n.court));
+    }
+});
+
+test('a concurrent status or departure invalidates an invitation even if the person quickly returns', () => {
+    let s = fresh();
+    s.npcs['ли'] = high();
+    s = step(s,'support','Ли благодарит за поддержку.');
+    s = step(s,'mutual','Ли берёт тебя за руку.');
+    s = step(s,'invite','Ли зовёт остаться.');
+    assert.ok(E.canBeClose(s, 'Ли'));
+    const reply = 'Ли засыпает на диване.';
+    const row = {name:'Ли', present:true, bond:{kind:'invite', quote:reply}, intimacy:['kiss']};
+    const statuses = [{ id:'asleep', who:'Ли', on:true, turns:1, evidence:reply }];
+    const asleep = E.applyReport(s, {npcs:[row], statuses}, {reply}).state;
+    assert.equal(asleep.npcs['ли'].court.moments.length, 3);
+    assert.ok(!asleep.npcs['ли'].court.invite);
+    assert.ok(!asleep.npcs['ли'].sess);
+    const away = E.applyReport(s, {npcs:[]}).state;
+    assert.ok(!away.npcs['ли'].court.invite);
+    for (const state of [asleep, away]) {
+        const back = E.applyReport(state, {npcs:[{name:'Ли'}]}).state;
+        assert.ok(!E.canBeClose(back, 'Ли'));
+    }
+    assert.ok(E.canBeClose(s,'Ли'));
+});
+
+test('removed objects stay gone when the same reply also contains their clickable names', () => {
+    const s = fresh();
+    const item = {name:'Замок', quote:'Замок'};
+    scenePlay(s, {}, 'Замок висит на двери.', [item]);
+    assert.equal(s.play.props.length, 1);
+    const quote = 'Замок унесли.';
+    const changes = [{name:item.name, quote, removed:true}, {name:item.name, quote}];
+    for (const props of [changes, changes.slice().reverse()]) {
+        s.turn++;
+        scenePlay(s, {play:{props}}, quote, [item]);
+        assert.deepEqual(s.play.props, []);
+    }
+});

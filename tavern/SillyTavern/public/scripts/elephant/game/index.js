@@ -84,8 +84,12 @@ export function isActive() {
 function stateAt(index) {
     const chat = ctx().chat ?? [];
     for (let i = Math.min(index, chat.length - 1); i >= 0; i--) {
-        const snap = chat[i]?.extra?.elephant_game?.state;
-        if (snap) return E.ensureState(E.clone(snap));
+        const record = chat[i]?.extra?.elephant_game;
+        if (!record?.state) continue;
+        const state = E.ensureState(E.clone(record.state));
+        // Edited prose no longer supports the old quotes or a pending puzzle.
+        if (state.play && record.replyStamp && record.replyStamp !== replyHash(chat[i].mes)) delete state.play;
+        return state;
     }
     return E.ensureState(E.clone(meta()?.initial ?? E.newState()));
 }
@@ -532,6 +536,9 @@ async function onReply(mesId, reportReady, retry = false) {
     const clue = comparison ? evidence(comparison, reply, priorLines(c.chat, mesId), base.skills?.insight) : null;
     const direction = cleanDirection(report?.direction, reply);
     scenePlay(state, report, visibleReply, ss.sceneObjects === false ? [] : direction?.objects || []);
+    if (direction && ss.sceneObjects !== false) {
+        direction.objects = direction.objects.filter(item => state.play.props.some(p => p.name === item.name && p.turn === state.turn));
+    }
     const summary = noteLines(notes,state).map(x => [x.text,x.sub].filter(Boolean).join(' · '));
     if (changed.length) summary.push('Сюжет · ' + changed.join(', '));
     summary.push('Время · ' + state.time + ' · ⚡ ' + E.energyOf(state));
@@ -1222,7 +1229,7 @@ function playMenu(name) {
     const valid = direction && direction.hash === replyHash(chat[idx].mes) && stageSettings().sceneObjects !== false;
     closeEgSheets();
     openPlay(state, {
-        current, objects:valid ? cleanDirection(direction, chat[idx].mes)?.objects || [] : [],
+        current, rememberObjects:stageSettings().sceneObjects !== false, objects:valid ? cleanDirection(direction, chat[idx].mes)?.objects || [] : [],
         magic:openAbilities, map:canOpenMap(state) ? () => openStateSheet('map') : null,
         save(order) {
             const now = currentState();

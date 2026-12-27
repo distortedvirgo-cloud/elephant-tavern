@@ -1285,3 +1285,12 @@ dialog.eg-play {
     #eg-check .eg-bar { align-self:start; margin-top:5px; }
     #eg-check .eg-actions + .eg-actions { margin-top:5px; }
 }
+
+@media (max-height: 610px) {
+    dialog.eg-play {
+        max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom)));
+    }
+    .eg-play header, .eg-play section { padding: 6px 12px; gap: 6px; }
+    .eg-play button { padding: 8px 11px; }
+    .eg-play header button { padding: 5px 13px; }
+}

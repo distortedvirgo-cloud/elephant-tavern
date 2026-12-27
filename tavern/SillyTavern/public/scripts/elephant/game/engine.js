@@ -1473,7 +1473,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
 
     // relationships, romance, intimacy
     const touched = new Set();
-    const trainedNpcs = new Set();
+    const people = [];
     // A tracker can report the same person twice, including under an alias.
     // Apply stats once. A stop in either row overrides positive signals.
     const rows = Array.isArray(report.npcs) ? report.npcs.slice(0, 32) : [];
@@ -1509,6 +1509,45 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         const wasHere = npc.present && npc.seen >= s.turn - 1;
         npc.present = n.present !== false;
         npc.seen = s.turn;
+        people.push({ npc, input:n, wasHere });
+    }
+
+    // Apply conditions before relationship rewards, including on the very first
+    // turn we meet a character. A one-turn effect must also cover this reply.
+    {
+        const plainReply = String(reply).replace(/<!--[^]*?-->|<[^>]*>/gu, '').replace(/\s+/gu, ' ');
+        for (const change of (Array.isArray(report.statuses) ? report.statuses : []).slice(0, 8)) {
+            const custom = ST.customStatus(change);
+            const id = custom?.id ?? ST.statusId(change?.id);
+            const quote = String(change?.evidence ?? '').trim().replace(/\s+/gu, ' ');
+            if (!id || quote.length < 8 || !plainReply.includes(quote) || typeof change.on !== 'boolean') continue;
+            const who = String(change.who ?? '').trim();
+            if (custom && (!who || !change.on)) continue;
+            const hero = !who || /^(\{\{user\}\}|user|player|hero|you)$/i.test(who) || (userName && sameName(who, userName));
+            const npc = hero ? null : resolveNpc(s, who);
+            const participant = hero ? null : participants.find(p => sameName(p.name, who) || (npc && resolveNpc(s, p.name) === npc));
+            const holder = hero ? s : participant ?? npc;
+            if (!holder) continue;
+            const source = String(change.by || '').trim();
+            const byHero = /^(\{\{user\}\}|user|player|hero|you)$/i.test(source) || (userName && sameName(source, userName));
+            if (!hero && change.on && byHero && ['charmed', 'paralyzed'].includes(id)) continue;
+            if (!change.on) {
+                if (!ST.isTimed(id) && ST.remove(holder, id)) notes.push({ kind: 'status_end', name: hero ? '' : holder.name, id });
+            } else if (!previousConditions.get(holder)?.has(id) && !ST.has(holder, id)) {
+                const left = ST.modelDuration(change.turns);
+                const entry = custom ? ST.addCustom(holder, custom) : ST.add(holder, id, { by: change.by, left });
+                if (entry) {
+                    entry.startedAt = s.turn;
+                    notes.push({ kind: 'status', name: hero ? '' : holder.name, id, left: entry.left,
+                        ...(custom ? { label: ST.definition(entry).noun } : {}) });
+                }
+            }
+        }
+    }
+    syncParticipants();
+
+    const present = people.filter(row => row.npc.present).map(row => row.npc);
+    for (const { npc, input:n, wasHere } of people) {
         if (typeof n.speech_language === 'string' && n.speech_language.trim()) {
             npc.speechLanguage = n.speech_language.replace(/[<>\r\n]/g, ' ').trim().slice(0, 60);
         }
@@ -1554,7 +1593,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         }
         // intimacy that happened in THIS exchange
         const restricted = [s, npc, participants.find(p => resolveNpc(s, p.name) === npc)].some(sensitivityRestricted);
-        court(npc, stopped || n, s, reply, restricted);
+        court(npc, stopped || n, s, reply, restricted, present);
         const ceiling = !npc.present || restricted || s.enc?.lastRound?.refused && s.enc.lastRound.turn === s.turn - 1
             ? 0 : readiness(npc, readyOpts(s)).ready;
         const acts = [...new Set((Array.isArray(n.intimacy) ? n.intimacy : [n.intimacy]).map(normAct).filter(Boolean))].filter(id => ACTS.find(a => a.id === id).stage <= ceiling);
@@ -1652,14 +1691,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         };
         addTo(npc.likes, n.likes_ru, 10, 'like');
         if (acts.length) addTo(npc.spots, n.weak_spots_ru, 6, 'spot');
-        const participant = participants.find(entry => resolveNpc(s, entry.name) === npc);
-        const lastRound = s.enc?.lastRound;
-        const refused = lastRound?.turn === s.turn - 1 && lastRound?.refused;
-        if (s.eroge && acts.length && !refused && !trainedNpcs.has(key)
-            && ![s, npc, participant].some(sensitivityRestricted)) {
-            trainedNpcs.add(key);
-            observeSensitivity(npc, n.sensitivity_touched, reply);
-        }
+        if (s.eroge && acts.length) observeSensitivity(npc, n.sensitivity_touched, reply);
         addTo(npc.limits, n.limits_ru, 6, 'limit');
     }
     // Arousal cools down when nothing keeps it up.
@@ -1671,6 +1703,10 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     // Missing tracker data does not mean the scene was explicitly empty.
     if (Array.isArray(report.npcs)) {
         for (const npc of Object.values(s.npcs)) if (npc.seen !== s.turn) npc.present = false;
+    }
+
+    for (const npc of Object.values(s.npcs)) {
+        if (npc.court?.invite && (!npc.present || sensitivityRestricted(s) || sensitivityRestricted(npc))) delete npc.court.invite;
     }
 
     // body & mind outside of checks (rest, healing, an unanswered blow)
@@ -1751,37 +1787,6 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     }
 
     recordStoryMemory(s, report, { playerText, reply });
-    {
-        const plainReply = String(reply).replace(/<!--[^]*?-->|<[^>]*>/gu, '').replace(/\s+/gu, ' ');
-        for (const change of (Array.isArray(report.statuses) ? report.statuses : []).slice(0, 8)) {
-            const custom = ST.customStatus(change);
-            const id = custom?.id ?? ST.statusId(change?.id);
-            const quote = String(change?.evidence ?? '').trim().replace(/\s+/gu, ' ');
-            if (!id || quote.length < 8 || !plainReply.includes(quote) || typeof change.on !== 'boolean') continue;
-            const who = String(change.who ?? '').trim();
-            if (custom && (!who || !change.on)) continue;
-            const hero = !who || /^(\{\{user\}\}|user|player|hero|you)$/i.test(who) || (userName && sameName(who, userName));
-            const npc = hero ? null : resolveNpc(s, who);
-            const participant = hero ? null : participants.find(p => sameName(p.name, who) || (npc && resolveNpc(s, p.name) === npc));
-            const holder = hero ? s : participant ?? npc;
-            if (!holder) continue;
-            const source = String(change.by || '').trim();
-            const byHero = /^(\{\{user\}\}|user|player|hero|you)$/i.test(source) || (userName && sameName(source, userName));
-            if (!hero && change.on && byHero && ['charmed', 'paralyzed'].includes(id)) continue;
-            if (!change.on) {
-                if (!ST.isTimed(id) && ST.remove(holder, id)) notes.push({ kind: 'status_end', name: hero ? '' : holder.name, id });
-            } else if (!previousConditions.get(holder)?.has(id) && !ST.has(holder, id)) {
-                const left = ST.modelDuration(change.turns);
-                const entry = custom ? ST.addCustom(holder, custom) : ST.add(holder, id, { by: change.by, left });
-                if (entry) {
-                    entry.startedAt = s.turn;
-                    notes.push({ kind: 'status', name: hero ? '' : holder.name, id, left: entry.left,
-                        ...(custom ? { label: ST.definition(entry).noun } : {}) });
-                }
-            }
-        }
-    }
-    syncParticipants();
     // Resolve only after all NPCs exist. A witness learns the observed act, never the partner's history.
     const findPresent = name => Object.values(s.npcs).find(n => n.present && n.seen === s.turn && n.name === name);
     const affected = (npc, id) => {

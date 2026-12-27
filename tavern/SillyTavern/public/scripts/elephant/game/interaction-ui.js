@@ -30,7 +30,9 @@ function sheet(title, current) {
         const input = document.getElementById('send_textarea');
         if (!current() || !input || input.disabled) return;
         if (input.value.trim() && commit) {
-            element(main, 'small', 'Сначала отправь или очисти черновик.');
+            const warning = main.querySelector('[role="alert"]') || element(main, 'small', 'Сначала отправь или очисти черновик.');
+            warning.setAttribute('role', 'alert');
+            warning.scrollIntoView({ block:'nearest' });
             return;
         }
         if (commit && !commit()) { modal.close(); return; }
@@ -174,7 +176,7 @@ export function openPlay(state, callbacks, person) {
                     button(verb, () => act(verb + ' — ' + n.name + ', помнишь? «' + memory + '»'));
                 }
                 button('Назад', () => talk(n));
-        });
+            });
         }
         if (!person) button('← В сцену', home);
     }
@@ -199,6 +201,18 @@ export function openPlay(state, callbacks, person) {
                 button('Назад', home);
             });
         }
+        if (!state.enc && callbacks.rememberObjects) {
+            const recent = (play.props || []).filter(p => !callbacks.objects.some(item => item.name === p.name));
+            if (recent.length) button('Недавно замечено · ' + recent.length, () => {
+                reset();
+                element(main, 'small', 'В этом месте');
+                for (const prop of recent.slice().reverse()) {
+                    element(main, 'p', prop.quote);
+                    button('Проверить · ' + prop.name, () => act('Проверяю, на месте ли ещё «' + prop.name + '»'));
+                }
+                button('← В сцену', home);
+            });
+        }
         const people = Object.values(state.npcs).filter(n => n.present);
         if (!state.enc) {
             element(main, 'small', 'Разговор и воспоминания');
@@ -209,7 +223,7 @@ export function openPlay(state, callbacks, person) {
         const dates = calendar(state);
         if (dates.length) element(main, 'small', 'Ближайшие планы');
         for (const row of dates) {
-            const when = row.minutes < 60 ? 'через ' + row.minutes + ' мин' : row.at.slice(8,10) + '.' + row.at.slice(5,7) + ' · ' + row.at.slice(11,16);
+            const when = row.minutes === 0 ? 'сейчас' : row.minutes < 60 ? 'через ' + row.minutes + ' мин' : row.at.slice(8,10) + '.' + row.at.slice(5,7) + ' · ' + row.at.slice(11,16);
             button(when + ' · ' + row.quote, () => {
                 reset();
                 element(main, 'p', row.quote + ' · ' + when);
