@@ -42,7 +42,6 @@ import {
     migratePublicOverrides,
 } from './users.js';
 
-import getWebpackServeMiddleware from './middleware/webpack-serve.js';
 import basicAuthMiddleware from './middleware/basicAuth.js';
 import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
@@ -236,8 +235,18 @@ app.get('/callback/:source?', (request, response) => {
 app.get('/login', loginPageMiddleware);
 
 // Host frontend assets
-const webpackMiddleware = getWebpackServeMiddleware();
-app.use(webpackMiddleware);
+// The Android installer unpacks a fresh directory per build, including lib.js.
+// Normal SillyTavern installs and incomplete bundles still compile on startup.
+const bundledLib = path.join(serverDirectory, 'dist', 'elephant', 'lib.js');
+const bundledStat = process.env.ET_PREBUILT_LIB === '1' && fs.statSync(bundledLib, { throwIfNoEntry: false });
+const webpackMiddleware = bundledStat && bundledStat.isFile() && bundledStat.size > 0
+    ? null
+    : (await import('./middleware/webpack-serve.js')).default();
+if (webpackMiddleware) {
+    app.use(webpackMiddleware);
+} else {
+    app.get('/lib.js', (_request, response) => response.sendFile(bundledLib));
+}
 app.use(userCssMiddleware);
 app.use(express.static(path.join(serverDirectory, 'public'), {}));
 
@@ -351,7 +360,7 @@ async function preSetupTasks() {
     initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
 
     // Wait for frontend libs to compile
-    await webpackMiddleware.runWebpackCompiler({ pruneCache: true });
+    await webpackMiddleware?.runWebpackCompiler({ pruneCache: true });
 }
 
 /**

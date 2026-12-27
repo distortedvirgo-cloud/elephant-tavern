@@ -64,6 +64,7 @@ const defaults = {
     SILLYTAVERN_PERFORMANCE_LAZYLOADCHARACTERS: 'true',
     SILLYTAVERN_HEARTBEATINTERVAL: '0',
     ST_FORCE_DIST: '1',
+    ET_PREBUILT_LIB: '1',
 };
 for (const [k, v] of Object.entries(defaults)) {
     if (process.env[k] === undefined) process.env[k] = v;

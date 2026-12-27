@@ -26,7 +26,10 @@ echo "==> npm ci (production)"
 
 echo "==> Pre-compiling frontend libraries"
 (cd "$ST" && node docker/build-lib.js > /dev/null)
-test -f "$ST/dist/_webpack/"*/output/lib.js
+test -s "$ST/dist/_webpack/"*/output/lib.js
+# Ship the complete output (including licenses), without the build host's cache.
+mv "$ST/dist/_webpack/"*/output "$ST/dist/elephant"
+rm -rf "$ST/dist/_webpack"
 
 echo "==> Pruning"
 find "$ST/node_modules" -type f \( -name '*.map' -o -name '*.md' -o -name '*.markdown' -o -name '*.ts' ! -name '*.d.ts' \
@@ -34,8 +37,7 @@ find "$ST/node_modules" -type f \( -name '*.map' -o -name '*.md' -o -name '*.mar
 find "$ST/node_modules" -type f -name '*.d.ts' -delete
 find "$ST/node_modules" -depth -type d \( -name test -o -name tests -o -name __tests__ -o -name docs -o -name example -o -name examples -o -name .github \) \
     -exec rm -rf {} + 2>/dev/null || true
-# webpack is only needed for the (already done) frontend build at runtime,
-# but SillyTavern imports it on startup, so it stays.
+# Keep webpack available for recovery if the packaged frontend is missing.
 
 echo "==> Packing"
 mkdir -p "$ASSETS"
