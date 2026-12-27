@@ -1,3 +1,4 @@
+import { bondLimit, court, playContext } from './interaction.js';
 import { cutLimit, nextBeat } from './tempo.js';
 import { dramaPrompt, updateDrama, evidenced } from './routes.js';
 import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensitivity.js';
@@ -194,7 +195,7 @@ export const ACTS = [
 ];
 const ACT_IDS = ACTS.map(x => x.id);
 const ACT_ALIASES = { touch: 'grope', petting: 'grope', fingering: 'hands', handjob: 'hands', naked: 'hands', oral: 'oral_her', cunnilingus: 'oral_her', blowjob: 'oral_you', fellatio: 'oral_you', vaginal: 'sex', toys: 'kink', bdsm: 'kink' };
-const normAct = (x) => { const t = String(x || '').toLowerCase().trim(); return ACT_IDS.includes(t) ? t : ACT_ALIASES[t] || null; };
+const normAct = (x) => { const t = String(x || '').toLowerCase().trim(); return ACT_IDS.includes(t) ? t : Object.hasOwn(ACT_ALIASES, t) ? ACT_ALIASES[t] : null; };
 /** Old cards (before the ladder) used these four. */
 export const INTIMACY = ACTS;
 export const EXPERIENCE = { virgin: 'Девственница', inexperienced: 'Неопытная', experienced: 'Опытная', very: 'Очень опытная' };
@@ -226,8 +227,11 @@ export function resolveNpc(s, name, { learn = false } = {}) {
     if (!q) return null;
     const key = q.toLowerCase();
     const all = Object.values(s.npcs || {});
-    let npc = s.npcs?.[key] ?? all.find(n => n.name.toLowerCase() === key || (n.aliases || []).some(a => a.toLowerCase() === key));
-    if (!npc) npc = all.find(n => sameName(n.name, q) || (n.aliases || []).some(a => sameName(a, q)));
+    let npc = Object.hasOwn(s.npcs || {}, key) ? s.npcs[key] : all.find(n => n.name.toLowerCase() === key || (n.aliases || []).some(a => a.toLowerCase() === key));
+    if (!npc) {
+        const matches = all.filter(n => sameName(n.name, q) || (n.aliases || []).some(a => sameName(a, q)));
+        if (matches.length === 1) npc = matches[0];
+    }
     if (npc && learn && npc.name.toLowerCase() !== key && !(npc.aliases || []).some(a => a.toLowerCase() === key)) npc.aliases = [...(npc.aliases || []), q.slice(0, 40)].slice(-6);
     return npc ?? null;
 }
@@ -240,6 +244,7 @@ export function mergeNpcs(s, keepName, dropName) {
     ensureNpc(keep); ensureNpc(drop);
     const kKey = keyOf(s, keep), dKey = keyOf(s, drop);
     const uniq = (a, b, max) => [...new Set([...(a || []), ...(b || [])])].slice(-max);
+    if (drop.court && (drop.court.pause || !keep.court)) keep.court = drop.court;
     for (const f of ['trust', 'affection', 'attraction', 'openness', 'lust', 'stage', 'sceneStage', 'bestStars']) keep[f] = Math.max(keep[f] || 0, drop[f] || 0) || keep[f];
     for (const f of ['orgasms', 'userOrgasms', 'protected', 'unprotected', 'scenes', 'times']) keep[f] = (keep[f] || 0) + (drop[f] || 0);
     for (const [a, c] of Object.entries(drop.counts)) keep.counts[a] = (keep.counts[a] || 0) + c;
@@ -483,16 +488,17 @@ function expireQuestOffers(s) {
 /** Thresholds for a stage with this character, the game's pace and the player's passion. */
 export function stageReq(stageIdx, n, { pace = 'medium', passion = 1 } = {}) {
     const st = STAGES[stageIdx];
-    const k = (PACES[pace]?.k ?? 1) * (n.pace === 'fast' ? 0.55 : n.pace === 'slow' ? 1.3 : 1);
+    const k = clamp((PACES[pace]?.k ?? 1) * (n.pace === 'fast' ? 0.9 : n.pace === 'slow' ? 1.2 : 1), 0.85, 1.35);
     const heat = n.lust >= 70 ? 8 : n.lust >= 45 ? 4 : 0; // the heat of the moment lowers the bar a little
     const skill = Math.max(0, (passion ?? 1) - 1) * 2;
     const out = {};
     for (const [key, v] of Object.entries(st.req)) {
-        // characters made for quick sex don't need trust or love for it
-        if (n.pace === 'fast' && (key === 'trust' || key === 'affection')) continue;
-        let need = Math.round(v * k);
-        if (key === 'attraction' || key === 'openness') need -= heat + skill;
-        out[key] = Math.max(0, need);
+        const discount = key === 'attraction' || key === 'openness' ? Math.min(7, heat + skill) : 0;
+        out[key] = Math.min(95, Math.max(Math.ceil(v * 0.8), Math.round(v * k) - discount));
+    }
+    if (stageIdx >= 2) {
+        out.trust = Math.max(out.trust || 0, stageIdx * 7);
+        out.affection = Math.max(out.affection || 0, stageIdx * 5);
     }
     return out;
 }
@@ -504,25 +510,31 @@ const REQ_EN = { attraction: 'to want {{user}} more', trust: 'to trust {{user}} 
  * How far this character is ready to go right now.
  * { reached, ready, next, missing: [{key, have, need}] }
  */
+export function unavailable(holder) {
+    return ['act','move'].includes(ST.blockOf(holder)) || ['charmed','ability:hypnosis','ability:dream'].some(id => ST.has(holder, id));
+}
+
+export function canBeClose(state, name) {
+    const n = resolveNpc(state, name);
+    const participant = state.enc?.participants?.find(p => sameName(p.name, name));
+    if (!n?.present || unavailable(participant) || !n.court?.invite || n.court.invite.scene !== state.scene) return false;
+    return readiness(n, readyOpts(state)).ready >= 3;
+}
+
 export function readiness(n0, opts = {}) {
     const n = ensureNpc(JSON.parse(JSON.stringify(n0)));
-    const scene = opts.scene ?? 0;
     const perScene = PACES[opts.pace]?.perScene ?? 2;
     const met = (i) => Object.entries(stageReq(i, n, opts)).every(([k, v]) => (n[k] ?? 0) >= v);
-    const bondOk = n.trust > -20 && n.attraction >= 15;
     let open = 0;
-    for (let i = 1; i < STAGES.length; i++) {
-        // what has already happened stays open while the bond is not broken
-        if ((i <= n.stage && bondOk) || met(i)) open = i; else break;
-    }
-    if (n.trust <= -30) open = n.attraction >= 50 ? Math.min(open, n.stage) : 0;
-    const b = n.boost && n.boost.scene === scene ? n.boost.steps : 0; // a won roll: a step further than feelings allow
-    const cap = Math.max(n.stage, (n.sceneStage ?? n.stage) + perScene + (n.pace === 'fast' ? 1 : 0)) + b;
-    const ready = clamp(Math.min(open + b, cap), 0, STAGES.length - 1);
+    while (open + 1 < STAGES.length && met(open + 1)) open++;
+    const cap = Math.min(n.stage + 1, n.sceneStage + perScene);
+    const restricted = unavailable(n) || opts.restricted;
+    const relationship = restricted ? 0 : bondLimit(n, opts);
+    const ready = Math.min(open, cap, relationship);
     const nextIdx = Math.min(STAGES.length - 1, ready + 1);
     const missing = ready >= STAGES.length - 1 ? [] : Object.entries(stageReq(nextIdx, n, opts)).filter(([k, v]) => (n[k] ?? 0) < v).map(([key, need]) => ({ key, have: n[key] ?? 0, need }));
     const sceneLimited = ready < STAGES.length - 1 && !missing.length;
-    return { reached: n.stage, ready, next: ready >= STAGES.length - 1 ? null : nextIdx, missing, sceneLimited };
+    return { bondLimited: relationship <= ready, reached: n.stage, ready, next: ready >= STAGES.length - 1 ? null : nextIdx, missing, sceneLimited };
 }
 export const reqRu = (k) => REQ_RU[k] || k;
 
@@ -869,10 +881,10 @@ export function modifier(state, skill) {
 // ------------------------------------------------------------------ gear
 
 /** The best item the player carries for this skill: { name, bonus } or null. Bonuses don't stack. */
-export function gearFor(state, skill) {
+export function gearFor(state, skill, { passiveOnly = false } = {}) {
     let best = null;
     for (const [name, g] of Object.entries(state.gear || {})) {
-        if (g.skill !== skill || !(g.bonus > 0) || (g.consumable && !(g.qty > 0))) continue;
+        if (g.skill !== skill || !(g.bonus > 0) || (g.consumable && (passiveOnly || !(g.qty > 0)))) continue;
         if (!best || g.bonus > best.bonus) best = { name, bonus: g.bonus };
     }
     return best;
@@ -889,11 +901,11 @@ export function addItem(s, raw, notes = []) {
     const key = Object.keys(s.gear).find(k => k.toLowerCase() === name.toLowerCase()) || name;
     if (Object.hasOwn(Object.prototype, key)) return;
     const g = s.gear[key] ?? { skill: '', bonus: 0, consumable: false, qty: 0, desc: '', effect: '', value: 0 };
-    if (SKILLS[it.skill]) g.skill = it.skill;
+    if (typeof it.skill === 'string' && Object.hasOwn(SKILLS, it.skill)) g.skill = it.skill;
     if (Number(it.bonus) > 0) g.bonus = clamp(Math.round(Number(it.bonus)), 0, 2);
     g.consumable = Boolean(it.consumable ?? g.consumable) || CONDOM.test(name);
     if (it.desc_ru) g.desc = String(it.desc_ru).slice(0, 80);
-    if (ITEM_EFFECTS[it.effect]) { g.effect = it.effect; g.consumable = true; }
+    if (typeof it.effect === 'string' && Object.hasOwn(ITEM_EFFECTS, it.effect)) { g.effect = it.effect; g.consumable = true; }
     const worth = Math.round(Number(it.value ?? it.price) || 0);
     if (worth > 0) g.value = Math.max(1, Math.round(Math.min(worth, incomeCap(s)) / (it.price != null ? qty : 1))); // a shop price is for the whole pack
     g.qty = (g.qty || 0) + qty;
@@ -940,7 +952,7 @@ export function bondModifier(state, check) {
     const out = { delta: 0, why: [] };
     const name = String(check?.target || '').trim().toLowerCase();
     if (!name) return out;
-    const npc = state.npcs?.[name] ?? Object.values(state.npcs || {}).find(n => n.name.toLowerCase().includes(name) || name.includes(n.name.toLowerCase()));
+    const npc = resolveNpc(state, name);
     if (!npc) return out;
     const n = ensureNpc(JSON.parse(JSON.stringify(npc)));
     const add = (d, why) => { if (d) { out.delta += d; out.why.push(`${why} ${d > 0 ? '+' : '−'}${Math.abs(d)}`); } };
@@ -1057,12 +1069,17 @@ function preparedOrdinaryCheck(check) {
 /** Everything the card and the engine need to know about a roll before it happens. */
 export function rollSetup(state, check) {
     const s = ensureState(clone(state));
-    const skill = SKILLS[check.skill] ? check.skill : 'insight';
-    const position = POSITIONS[check.position] ? check.position : 'risky';
+    const skill = typeof check.skill === 'string' && Object.hasOwn(SKILLS, check.skill) ? check.skill : 'insight';
+    const position = typeof check.position === 'string' && Object.hasOwn(POSITIONS, check.position) ? check.position : 'risky';
+    const gear = gearFor(s, skill);
+    const passive = gearFor(s, skill, { passiveOnly:true });
+    const extra = (gear?.bonus || 0) - (passive?.bonus || 0);
+    const item = extra > 0 ? { name:gear.name, bonus:extra } : null;
     return {
+        item, magic: Boolean(s.abilities?.length && s.channelScene !== s.scene && energyOf(s) >= 2 && !check.intimacy_push),
         skill, position,
         dc: effectiveDc(s, check.dc, { ...check, skill }),
-        mod: modifier(s, skill) + preparedBonus(s, preparedOrdinaryCheck(check), check.target),
+        mod: modifier(s, skill) - (item?.bonus || 0) + preparedBonus(s, preparedOrdinaryCheck(check), check.target),
         adv: hasAdvantage(s, skill),
         lucky: hasPerk(s, 'lucky'),
         reroll: hasPerk(s, 'second_chance') && s.perkUsed.second_chance !== s.scene,
@@ -1077,15 +1094,28 @@ export function rollSetup(state, check) {
 export function resolveCheck(state, check, opts = {}) {
     const s = ensureState(clone(state));
     const setup = rollSetup(s, check);
+
     const { skill, position, dc } = setup;
-    const effect = EFFECTS[check.effect] ? check.effect : 'standard';
+    const effect = typeof check.effect === 'string' && Object.hasOwn(EFFECTS, check.effect) ? check.effect : 'standard';
     let mod = setup.mod;
     if (preparedBonus(s, preparedOrdinaryCheck(check), check.target)) s.abilityPrep = null;
     const notes = [];
+    const item = setup.item && opts.item === setup.item.name && useItem(s, opts.item, 1, notes);
+    if (item) {
+        mod += setup.item.bonus;
+        markInventoryAction(s, opts.item, 'used');
+    }
+    const channel = !opts.push && setup.magic && opts.channel;
+    if (channel) {
+        strain(s, 2, notes, 'Магическое усиление');
+        s.channelScene = s.scene;
+        mod += 3;
+    }
     if (opts.push) {
         if (s.stress < STRESS_MAX) { strain(s, 1, notes, 'Собраться'); mod += 2; }
     }
-    if (opts.rerolled) s.perkUsed.second_chance = s.scene;
+    if (opts.rerolled && !setup.reroll && opts.risk && energyOf(s) >= 2) strain(s, 2, notes, 'Повторный бросок');
+    if (opts.rerolled && setup.reroll) s.perkUsed.second_chance = s.scene;
     const dice = opts.dice || rollDice(opts.rng, setup.adv ? 3 : 2);
     const outcome = classifyDice(dice, mod, dc, position, { lucky: setup.lucky });
     const events = [];
@@ -1151,31 +1181,14 @@ export function resolveCheck(state, check, opts = {}) {
         for (const id of gone) notes.push({ kind: 'status_end', name: '', id });
     }
 
-    // Trying to go further in intimacy than the character is ready for.
-    const npc = check.intimacy_push ? findNpcIn(s, check.target) : null;
-    if (npc) {
-        ensureNpc(npc);
-        const steps = readinessBonus(outcome);
-        if (steps) {
-            npc.boost = { scene: s.scene, steps };
-            notes.push({ kind: 'push_ok', name: npc.name });
-        } else {
-            const hard = outcome === 'disaster';
-            npc.attraction = clamp(npc.attraction - (hard ? 4 : 2), 0, 100);
-            npc.lust = clamp(npc.lust - (hard ? 30 : 15), 0, 100);
-            if (hard) npc.trust = clamp(npc.trust - 3, -100, 100);
-            notes.push({ kind: 'push_fail', name: npc.name });
-        }
-    }
     levelUp(s, notes);
-
     const record = {
         id: uid(),
         turn: s.turn,
         skill, position, effect, dc,
         mod, dice, total: bestTwo(dice)[0] + bestTwo(dice)[1] + mod,
         adv: dice.length > 2,
-        rerolled: Boolean(opts.rerolled),
+        item: item ? setup.item.name : null, channel: Boolean(channel), rerolled: Boolean(opts.rerolled),
         outcome,
         push: Boolean(opts.push),
         label_ru: String(check.label_ru || check.action_en || '').slice(0, 80),
@@ -1184,7 +1197,7 @@ export function resolveCheck(state, check, opts = {}) {
         cost_en: String(check.cost_en || '').slice(0, 160),
         fail_en: String(check.fail_en || '').slice(0, 160),
         target: String(check.target || '').slice(0, 40),
-        intimacy_push: Boolean(npc),
+        intimacy_push: Boolean(check.intimacy_push),
         bond: [...bondModifier(state, { ...check, skill }).why, ...cond.why],
         notes,
         events,
@@ -1461,10 +1474,15 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     // relationships, romance, intimacy
     const touched = new Set();
     const trainedNpcs = new Set();
-    const preventsSensitivityGain = id => id === 'charmed' || ['act', 'move'].includes(ST.STATUSES[id]?.block);
+    // A tracker can report the same person twice, including under an alias.
+    // Apply stats once. A stop in either row overrides positive signals.
+    const rows = Array.isArray(report.npcs) ? report.npcs.slice(0, 32) : [];
+    const pauses = rows.filter(row => ['pause','pressure'].includes(row?.bond?.kind)
+        && typeof row.bond.quote === 'string' && row.bond.quote.trim().length >= 4 && reply.includes(row.bond.quote));
+    const preventsSensitivityGain = id => ['charmed','ability:hypnosis','ability:dream'].includes(id) || ['act', 'move'].includes(ST.STATUSES[id]?.block);
     const sensitivityRestricted = holder => ST.listOf(holder).some(status => preventsSensitivityGain(status.id))
         || [...(previousConditions.get(holder) ?? [])].some(preventsSensitivityGain);
-    for (const n of Array.isArray(report.npcs) ? report.npcs.slice(0, 32) : []) {
+    for (const n of rows) {
         const name = String(n?.name || '').trim();
         if (!name || name.length > 100 || Object.hasOwn(Object.prototype, name.toLowerCase())) continue;
         let npc = resolveNpc(s, name, { learn: true });
@@ -1486,6 +1504,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
             xp(1);
         }
         ensureNpc(npc);
+        if (touched.has(key)) continue;
         touched.add(key);
         const wasHere = npc.present && npc.seen >= s.turn - 1;
         npc.present = n.present !== false;
@@ -1503,7 +1522,8 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         // how they feel right now, in a word or two
         const feelRu = String(n.feel_ru || '').trim().slice(0, 32);
         if (feelRu) npc.feel = { ru: feelRu, en: String(n.feel_en || '').trim().slice(0, 60), turn: s.turn };
-        const dt = clamp(Math.round(Number(n.trust) || 0), -6, 6);
+        const stopped = pauses.find(row => resolveNpc(s, row.name) === npc);
+        const dt = stopped?.bond.kind === 'pressure' ? -6 : clamp(Math.round(Number(n.trust) || 0), -6, 6);
         const da = clamp(Math.round(Number(n.attraction) || 0), -5, 5);
         const df = clamp(Math.round(Number(n.affection) || 0), -5, 5);
         const dl = clamp(Math.round(Number(n.lust) || 0), -40, 40);
@@ -1525,7 +1545,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         // what the card says they bring with them (only for a character the game has just met)
         if (npc.met === s.turn) {
             if (['fast', 'slow'].includes(n.start_pace)) npc.pace = n.start_pace;
-            if (EXPERIENCE[n.start_experience]) npc.experience = n.start_experience;
+            if (typeof n.start_experience === 'string' && Object.hasOwn(EXPERIENCE, n.start_experience)) npc.experience = n.start_experience;
             const st = clamp(Math.round(Number(n.start_stage) || 0), 0, STAGES.length - 1);
             if (st) { npc.stage = st; npc.sceneStage = st; }
             const past = Math.round(Number(n.start_partners));
@@ -1533,7 +1553,11 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
             else if (npc.experience === 'virgin') npc.other.past = 0;
         }
         // intimacy that happened in THIS exchange
-        const acts = [...new Set((Array.isArray(n.intimacy) ? n.intimacy : [n.intimacy]).map(normAct).filter(Boolean))];
+        const restricted = [s, npc, participants.find(p => resolveNpc(s, p.name) === npc)].some(sensitivityRestricted);
+        court(npc, stopped || n, s, reply, restricted);
+        const ceiling = !npc.present || restricted || s.enc?.lastRound?.refused && s.enc.lastRound.turn === s.turn - 1
+            ? 0 : readiness(npc, readyOpts(s)).ready;
+        const acts = [...new Set((Array.isArray(n.intimacy) ? n.intimacy : [n.intimacy]).map(normAct).filter(Boolean))].filter(id => ACTS.find(a => a.id === id).stage <= ceiling);
         const where = String(n.place_ru || s.location || '').trim().slice(0, 40);
         // One session = one continuous time together: an act counts once per session, however many
         // replies the scene takes. A new session starts after a pause or in a new scene.
@@ -1590,7 +1614,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         if (dll > 0 && passion !== 1) dll = Math.round(dll * (1 + 0.1 * (passion - 1)));
         if (acts.length && dll <= 0) dll = 15;
         npc.lust = clamp(npc.lust + dll, 0, 100);
-        const orgasms = clamp(Math.round(Number(n.her_orgasm) || 0), 0, 3);
+        const orgasms = acts.length ? clamp(Math.round(Number(n.her_orgasm) || 0), 0, 3) : 0;
         if (orgasms) {
             npc.orgasms += orgasms;
             npc.lust = clamp(npc.lust - 35 * orgasms, 5, 100); // release
@@ -1613,7 +1637,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
             o.last = { act: oacts.at(-1), time: s.time, who };
             notes.push({ kind: 'other', name: npc.name, who });
         }
-        const mine = clamp(Math.round(Number(n.user_orgasm) || 0), 0, 3);
+        const mine = acts.length ? clamp(Math.round(Number(n.user_orgasm) || 0), 0, 3) : 0;
         if (mine) npc.userOrgasms += mine;
         if (dop) npc.openness = clamp(npc.openness + dop, 0, 100);
         if (dll >= 10 || dll <= -10) notes.push({ kind: 'lust', name: npc.name, delta: dll });
@@ -1627,11 +1651,11 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
             }
         };
         addTo(npc.likes, n.likes_ru, 10, 'like');
-        addTo(npc.spots, n.weak_spots_ru, 6, 'spot');
+        if (acts.length) addTo(npc.spots, n.weak_spots_ru, 6, 'spot');
         const participant = participants.find(entry => resolveNpc(s, entry.name) === npc);
         const lastRound = s.enc?.lastRound;
         const refused = lastRound?.turn === s.turn - 1 && lastRound?.refused;
-        if (s.eroge && !refused && !trainedNpcs.has(key)
+        if (s.eroge && acts.length && !refused && !trainedNpcs.has(key)
             && ![s, npc, participant].some(sensitivityRestricted)) {
             trainedNpcs.add(key);
             observeSensitivity(npc, n.sensitivity_touched, reply);
@@ -1684,7 +1708,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
 
     // goals
     let questPaid = false;
-    for (const g of (report.goals || []).slice(0, 4)) {
+    for (const g of (Array.isArray(report.goals) ? report.goals : []).slice(0, 4)) {
         const title = String(g?.title_ru || '').trim().slice(0, 70);
         if (!title) continue;
         const key = title.toLowerCase();
@@ -1715,7 +1739,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     if (!questPaid) for (const op of moneyOps) if (op?.kind === 'reward') moneyOp(s, op, notes);
 
     // progress clocks moved by the story
-    for (const c of (report.clocks || []).slice(0, 3)) {
+    for (const c of (Array.isArray(report.clocks) ? report.clocks : []).slice(0, 3)) {
         const name = String(c?.name || '').trim();
         const tick = clamp(Math.round(Number(c?.tick) || 0), 0, 2);
         if (!name || !tick) continue;
@@ -1819,22 +1843,21 @@ function similar(a, b) {
 const band = (v, steps) => { let out = steps[0][1]; for (const [min, txt] of steps) if (v >= min) out = txt; return out; };
 
 /** Options readiness() needs from the game state. */
-export const readyOpts = (state) => ({ pace: state.pace || 'medium', scene: state.scene || 0, passion: (state.skills?.passion ?? 1) + (hasPerk(state, 'seducer') ? 3 : 0) });
+export const readyOpts = (state) => ({ turn: state.turn, restricted: unavailable(state), pace: state.pace || 'medium', scene: state.scene || 0, passion: (state.skills?.passion ?? 1) + (hasPerk(state, 'seducer') ? 3 : 0) });
 
-function readinessBonus(outcome) { return outcome === 'crit' ? 2 : ['success', 'near'].includes(outcome) ? 1 : 0; }
 
 /** Current relationship progress and readiness for the narrator. */
 export function intimacyLine(n0, state, userName = '{{user}}') {
     const n = ensureNpc(JSON.parse(JSON.stringify(n0)));
     const r = readiness(n, readyOpts(state));
-    if (r.ready === 0 && r.reached === 0 && n.attraction < 10) return '';
+    if (n.court?.pause) return 'Declined. No further escalation. Leave the subject alone.';
     const sub = (t) => t.replaceAll('{{user}}', userName);
     const parts = [`intimacy so far: ${r.reached ? STAGES[r.reached].en : 'nothing'}`];
     if (r.next == null) {
         parts.push('relationship progression complete');
     } else {
         parts.push(`ready right now for up to: ${STAGES[r.ready].en}`);
-        const why = r.sceneLimited
+        const why = r.bondLimited ? 'more shared history and freely reciprocated interest' : r.sceneLimited
             ? 'pace of this scene'
             : r.missing.map(m => sub(REQ_EN[m.key])).join(', ') || 'more time';
         const pace = P.render('scene_pacing', { user: userName, char: n.name, next: STAGES[r.next].en, why });
@@ -1886,9 +1909,9 @@ export function npcLine(n0, userName = '{{user}}', state = null, turn = {}) {
     const n = ensureNpc(JSON.parse(JSON.stringify(n0)));
     const parts = [`${n.name}: ${tierOf(n.trust).en}`];
     parts.push(band(n.affection, [[0, 'no attachment yet'], [25, 'fond of ' + userName], [50, 'attached, cares, gets jealous'], [75, 'in love with ' + userName + ', shows it in small ways']]));
-    parts.push(band(n.attraction, [[0, 'not attracted'], [20, 'noticing ' + userName], [40, 'attracted'], [65, 'wants ' + userName + ' badly'], [85, 'can barely keep their hands off ' + userName]]));
-    if (n.lust >= 20) parts.push(band(n.lust, [[20, 'warm, a little flushed'], [45, 'aroused: flushed, distracted, looks for touch'], [70, 'very aroused: breathless, initiates, hard to refuse'], [90, 'desperate with need: it shows in body and voice']]));
-    parts.push(band(n.openness, [[0, 'shy and inexperienced with ' + userName + ': hesitant about new things, needs warming up, embarrassed'], [35, 'getting comfortable: will try things they trust'], [60, 'uninhibited: bold, suggests and asks for what they want'], [85, 'shameless: eager to explore anything']]));
+    parts.push(band(n.attraction, [[0, 'not attracted'], [20, 'noticing ' + userName], [40, 'attracted'], [65, 'wants ' + userName + ' badly'], [85, 'very attracted to ' + userName]]));
+    if (n.lust >= 20) parts.push(band(n.lust, [[20, 'warm, a little flushed'], [45, 'aroused: flushed, distracted, looks for touch'], [70, 'very aroused, still has individual limits'], [90, 'desperate with need: it shows in body and voice']]));
+    parts.push(band(n.openness, [[0, 'shy and inexperienced with ' + userName + ': hesitant about new things, needs warming up, embarrassed'], [35, 'getting comfortable: will try things they trust'], [60, 'uninhibited: bold, suggests and asks for what they want'], [85, 'confident discussing their own preferences']]));
     if (n.experience === 'virgin') parts.push('a virgin');
     const done = ACTS.filter(x => n.counts[x.id]).map(x => `${x.id} ×${n.counts[x.id]}`);
     if (done.length) parts.push(`done with ${userName}: ${done.join(', ')}${n.orgasms ? `; ${n.orgasms} orgasms so far` : ''}`);
@@ -1937,7 +1960,8 @@ export function narratorBlock(state0, {
     record = null, events = [], userName = '{{user}}', adjudication, playerText, narration,
 } = {}) {
     const state = ensureState(clone(state0));
-    const lines = [P.render('narrator_head', { user: userName })];
+    const lines = [P.render('narrator_head', { user: userName }), P.render('interaction_story')];
+    if (state.play) lines.push('Visible scene data: ' + playContext(state));
     const threats = state.clocks.filter(c => c.kind === 'threat' && c.filled < c.size).map(c => `${c.name} ${c.filled}/${c.size}`);
     const progress = state.clocks.filter(c => c.kind === 'progress' && c.filled < c.size).map(c => `${c.name} ${c.filled}/${c.size}`);
     const goals = state.goals.filter(g => g.status === 'active').map(g => g.title).slice(0, 3);
@@ -1984,9 +2008,10 @@ export function narratorBlock(state0, {
         }[record.outcome];
         lines.push(`OUTCOME of ${userName}'s attempt to ${record.action_en || 'act'} (${record.position}): ${o.en} — ${consequence.charAt(0).toUpperCase()}${consequence.slice(1)}${/[.!?]$/.test(consequence) ? '' : '.'}`);
         lines.push(`The OUTCOME only decides how well ${userName}'s action goes. What ${userName} is doing, and why, is exactly what ${userName} wrote; if the summary above reads the action differently, follow ${userName}'s own words.`);
+        if (record.item) lines.push('Consumed for this check, already paid: ' + record.item);
+        if (record.channel) lines.push('A brief surge of magic empowered this attempt. Its cost and bonus are already counted.');
         if (record.outcome === 'near') lines.push('Show the achieved result in the scene before the complication. Keep the result even if the complication limits its duration or creates a new obstacle. If the proposed complication negates the result entirely, use a different plausible complication. A successful device activation cannot be narrated as a device that never activated.');
         lines.push(P.render('scene_action', { user: userName }));
-        if (record.intimacy_push) lines.push(`Readiness bonus for ${record.target} from this roll: +${readinessBonus(record.outcome)} for this scene (already accounted for).`);
         const harmNote = record.notes.find(n => n.kind === 'harm');
         if (harmNote) lines.push(`${userName} is hurt by this (${HARM[harmNote.to].ru === 'Тяжело ранен' ? 'seriously' : 'noticeably'}).`);
     }
@@ -2106,7 +2131,7 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
         offers.length ? `Optional field side_quest_decision: { "id": "...", "action": "accept" or "decline", "evidence": "one exact clause from the player message" }. Only report a clear and explicit decision by the player about a listed offer. Never infer it from the narrator, silence, an unrelated refusal, uncertainty, or negotiating. Pending offers: ${JSON.stringify(offers.map(o => ({ id: o.id, title: o.title, premise: o.hook_en })))}` : '',
     ].filter(Boolean).join('\n');
     const traces = localPlanConsequences(state);
-    return [prompt, P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
+    return [prompt, P.render('interaction_tracker'), P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
         active: JSON.stringify(Object.values(state.npcs).filter(n => n.route && n.present).slice(0, 6)
             .map(n => [n.name, n.route.id, n.route.phase, n.route.choice])),
     }), P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');

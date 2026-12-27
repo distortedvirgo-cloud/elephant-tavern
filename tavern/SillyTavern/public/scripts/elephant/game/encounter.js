@@ -70,7 +70,7 @@ export function cleanParticipants(list, kind, state = null, old = []) {
     const out = (old || []).map(p => ({ ...p }));
     for (const raw of (Array.isArray(list) ? list : []).slice(0, 8)) {
         const name = String(raw?.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
-        if (!name) continue;
+        if (!name || Object.hasOwn(Object.prototype, name.toLowerCase())) continue;
         const ex = out.find(p => p.name.toLowerCase() === name.toLowerCase());
         if (ex) upgrade(ex);
         if (raw.gone) { if (ex && !ST.cannotLeave(ex)) out.splice(out.indexOf(ex), 1); continue; }
@@ -301,7 +301,7 @@ export function cleanOptions(list, kind = 'nsfw') {
         detail_ru: String(o?.detail_ru || '').replace(/\s+/g, ' ').trim().slice(0, 140),
         risk_ru: String(o?.risk_ru || '').replace(/\s+/g, ' ').trim().slice(0, 24),
         en: String(o?.en || o?.ru || '').slice(0, 360),
-        skill: E.SKILLS[o?.skill] ? o.skill : (kind === 'nsfw' ? 'passion' : 'might'),
+        skill: typeof o?.skill === 'string' && Object.hasOwn(E.SKILLS,o.skill) ? o.skill : (kind === 'nsfw' ? 'passion' : 'might'),
         power: clamp(Math.round(Number(o?.power) || 2), 1, 3),
         tags: (Array.isArray(o?.tags) ? o.tags : []).map(x => String(x).toLowerCase()).filter(x => TAG_IDS.includes(x)).slice(0, 3),
         kind: kinds.includes(o?.kind) ? o.kind : kinds[0],
@@ -412,7 +412,7 @@ export function optionSetup(state, option, { focus = false } = {}) {
     if (nsfw && enc.variant === 'duel') dc -= Math.round((enc.bars.control || 0) / 40);
     if (nsfw && enc.variant === 'her_lead' && option.kind === 'defy') dc += 2;
     const npc = nsfw ? findNpc(s, targetName(enc)) : null;
-    let locked = false;
+    let locked = nsfw && !E.canBeClose(s, targetName(enc)) && (option.stage > 0 || !fallbackOptions(enc).some(card => card.en === option.en && card.kind === option.kind));
     if (npc && option.stage) {
         const r = E.readiness(npc, E.readyOpts(s));
         if (option.stage > r.ready) { locked = true; dc += 2 * (option.stage - r.ready); }
@@ -500,6 +500,7 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         || (option.kind === 'flee' && ST.cannotLeave(s))) return { state: s, round: null };
     enc.intent ??= defaultIntent(enc);
     const set = optionSetup(s, option, { focus });
+    if (set.locked) return { state:s, round:null };
     if (set.prep && !set.blocked) s.abilityPrep = null;
     const roll = dice || E.rollDice(Math.random, set.adv ? 3 : 2);
     const outcome = E.classifyDice(roll, set.mod, set.dc, 'risky', { lucky: set.lucky });
@@ -528,11 +529,6 @@ export function resolveRound(state, option0, { dice = null, free = false, focus 
         const npc = findNpc(s, targetName(enc));
         if (npc) E.ensureNpc(npc);
         const passion = s.skills.passion ?? 1;
-        // stage gate: an act beyond what she's ready for needs the roll to carry it
-        if (set.locked) {
-            if (mult >= 1 && npc) { npc.boost = { scene: s.scene, steps: Math.max(1, option.stage - E.readiness(npc, E.readyOpts(s)).ready) }; notes.push({ kind: 'push_ok', name: npc.name }); }
-            else { refused = true; B.mood = clamp((B.mood ?? 50) - 15, 0, 100); notes.push({ kind: 'push_fail', name: enc.partner }); }
-        }
         if (option.limit || (npc && option.tags.some(t => (npc.limitTags || []).includes(t)))) {
             refused = true;
             if (B.mood != null) B.mood = clamp(B.mood - 25, 0, 100);
@@ -958,7 +954,7 @@ function partnerSheet(state, enc) {
     if (!npc) return `${enc.partner}: no record yet.`;
     const n = E.ensureNpc(clone(npc));
     const r = E.readiness(n, E.readyOpts(state));
-    return `${E.npcLine(n, '{{user}}', state)}\nIntimacy ladder (0-8): ${E.STAGES.map((s, i) => `${i}=${s.id}`).join(', ')}. Ready now up to: ${r.ready}.${n.limits.length ? `\nHer limits: ${n.limits.join(', ')}` : ''}`;
+    return `${E.npcLine(n, '{{user}}', state)}\nIntimacy ladder (0-8): ${E.STAGES.map((s, i) => `${i}=${s.id}`).join(', ')}. Current ceiling: ${r.ready}. All options must stay within this ceiling. Include a conversational alternative. Do not change partners.${n.limits.length ? `\nHer limits: ${n.limits.join(', ')}` : ''}`;
 }
 
 const erogeNote = (state) => (state?.eroge ? '\n' + E.erogeHelperNote() : '') + conditionsNote(state);

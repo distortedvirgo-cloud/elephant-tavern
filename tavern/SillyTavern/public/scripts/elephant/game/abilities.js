@@ -121,7 +121,7 @@ const turnKey = s => Number(s.storySteps) || 0;
 const result = (state, text, { ok = false, spent = false, name = '' } = {}) => ({ state, text, ok, spent, name });
 
 // The preview uses exactly the same validation, resources and target as the final roll.
-function planCast(state, { id, target, option, technique, command: rawCommand } = {}) {
+function planCast(state, { id, target, option, technique, tune, command: rawCommand } = {}) {
     const s = E.ensureState(E.clone(state));
     const a = learned(s, id);
     const owned = a && s.abilities.find(x => x.id === a.id && x.key === a.key);
@@ -132,6 +132,8 @@ function planCast(state, { id, target, option, technique, command: rawCommand } 
     const precision = technique === 'precise' && a.rank >= 2;
     const rapid = technique === 'rapid' && a.rank >= 3;
     if (precision) a.cost++;
+    if (tune === 'power' || tune === 'sustain') a.cost += 2;
+    if (tune === 'sustain') a.turns += 2;
     if (rapid) a.turns -= 2;
     if (E.energyOf(s) < a.cost) return fail('Недостаточно сил.');
     const matches = targets(s).filter(x => normalize(x.name) === normalize(target));
@@ -150,7 +152,7 @@ function planCast(state, { id, target, option, technique, command: rawCommand } 
     if (a.accent && ST.has(t.holder,'ability:' + a.accent)) return fail('Дополнительные чары уже действуют.');
     const power = Number(t.npc?.skills?.resolve ?? t.npc?.resolve ?? t.holder.power ?? 2);
     const dc = Math.min(15, Math.max(6, 7 + (Number.isFinite(power) ? power : 2) + (E.DIFFICULTY[s.difficulty]?.dc ?? 0)));
-    const check = { skill: 'lore', dc, mod: E.modifier(state, 'lore') + a.rank - 1 + Number(Boolean(combo)) + (precision ? 2 : rapid ? 1 : 0), adv: E.hasAdvantage(state, 'lore') };
+    const check = { skill: 'lore', dc, mod: E.modifier(state, 'lore') + a.rank - 1 + Number(Boolean(combo)) + (precision ? 2 : rapid ? 1 : 0) + (tune === 'power' ? 2 : 0), adv: E.hasAdvantage(state, 'lore') };
     return { s, a, t, mode, labelName, command, resistanceKey, check, combo };
 }
 
@@ -198,7 +200,7 @@ export function cast(state, input, { rng = Math.random, userName = '' } = {}) {
             return finish(false, 'цель сопротивилась');
         }
     }
-    const entry = ST.addAbility(t.holder, a.key, { left: a.turns, by: userName, variant: mode, detail: command || a.options?.[mode]?.[1] });
+    const entry = ST.addAbility(t.holder, a.key, { left: a.turns, sustained: input.tune === 'sustain', by: userName, variant: mode, detail: command || a.options?.[mode]?.[1] });
     if (!entry) return result(state, 'Эффект не может быть наложен.');
     if (a.accent) ST.addAbility(t.holder, a.accent, { left:2, by:userName });
     if (plan.combo) detail += ' · ' + plan.combo + ' +1';

@@ -1,3 +1,5 @@
+import { calendar, scenePlay, commitTask } from './interaction.js';
+import { openPlay, tuneSpell } from './interaction-ui.js';
 import { hashText as replyHash } from '../memory/translate.js';
 import { checkedProof } from '../voices/lie.js';
 import { pacePrompt } from './tempo.js';
@@ -279,6 +281,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
         const before = stateAt(ui - 1);
+        const solved = E.status.blockOf(before) !== 'act' && (commitTask(before, text) || commitTask(before, userMsg.extra?.display_text || ''));
         if (before.enc?.status === 'active') {
             const res = E.status.blockOf(before) === 'act'
                 ? { state: before, round: null } : await encounterTurn(before, text, narration);
@@ -297,15 +300,15 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
         let verdict = null;
-        if (E.status.blockOf(before) !== 'act' && worthRefereeing(text)) {
+        if (!solved && E.status.blockOf(before) !== 'act' && worthRefereeing(text)) {
             setHudBusy(true);
             verdict = await referee(before, narration, text, artifactForReferee(ui));
             setHudBusy(false);
             if (staleTurn()) { abort(true); return; }
         }
 
-        if (!verdict?.check) {
-            const adjudication = verdict ? 'no_roll' : 'unruled';
+        if (!verdict?.check || verdict.intimacy_push) {
+            const adjudication = solved || verdict ? 'no_roll' : 'unruled';
             writeSnapshot(ui, { checked: true, state: before, adjudication });
             setNarratorBlock(fullBlock(before, { ...turnContext, adjudication }));
             return;
@@ -321,7 +324,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
         // The dice the card showed are the dice that count.
-        const { state, record } = E.resolveCheck(before, verdict, { push: choice.push, dice: choice.dice, rerolled: choice.rerolled });
+        const { state, record } = E.resolveCheck(before, verdict, { push: choice.push, dice: choice.dice, rerolled: choice.rerolled, risk:choice.risk, channel:choice.channel, item:choice.item });
         journal(state, record.notes);
         writeSnapshot(ui, { checked: true, state, record });
         await c.saveChat();
@@ -511,7 +514,12 @@ async function onReply(mesId, reportReady, retry = false) {
         state.lastEnc = { variant: finished.variant, partner: finished.partner, status: finished.status, result: finished.result, turn: state.turn };
         state.enc = null;
     }
-    const candidate = X.detectEncounter(report?.encounter, visibleReply, base, state, c.name1);
+    if (state.enc?.kind === 'nsfw' && !E.canBeClose(state, state.enc.partner)) {
+        state.enc = null;
+        pendingRound = null;
+    }
+    const detected = X.detectEncounter(report?.encounter, visibleReply, base, state, c.name1);
+    const candidate = detected?.kind === 'nsfw' && !E.canBeClose(state, detected.partner) ? null : detected;
     const dismissed = state.dismissedEncounter;
     const opening = candidate && dismissed?.kind === candidate.kind && E.sameName(dismissed.partner, candidate.partner)
         ? null : candidate;
@@ -523,6 +531,7 @@ async function onReply(mesId, reportReady, retry = false) {
     const comparison = report?.direction?.comparison;
     const clue = comparison ? evidence(comparison, reply, priorLines(c.chat, mesId), base.skills?.insight) : null;
     const direction = cleanDirection(report?.direction, reply);
+    scenePlay(state, report, visibleReply, ss.sceneObjects === false ? [] : direction?.objects || []);
     const summary = noteLines(notes,state).map(x => [x.text,x.sub].filter(Boolean).join(' · '));
     if (changed.length) summary.push('Сюжет · ' + changed.join(', '));
     summary.push('Время · ' + state.time + ' · ⚡ ' + E.energyOf(state));
@@ -586,7 +595,7 @@ async function onReply(mesId, reportReady, retry = false) {
         const variant = X.VARIANTS[state.enc.variant];
         banner(`${variant.icon} ${state.enc.kind === 'nsfw' ? 'Сцена близости' : 'Бой начался'}`, 'gold');
         void prepareEncounter(state, mesId);
-    } else if (state.enc && advanceStatuses) void nextEncCards(mesId, visibleReply);
+    } else if (state.enc && advanceStatuses) void nextEncCards(mesId);
     else renderEnc(state);
     const cue = advanceStatuses && !finished ? E.questCue(report, visibleReply) : null;
     if (cue && E.canOfferQuest(state)) void maybeOfferQuest(mesId, visibleReply, outgoing, cue, sameReply);
@@ -669,17 +678,20 @@ function beginDeal(message) {
     return () => deals.get(message) === token;
 }
 
-async function nextEncCards(mesId, narration) {
+async function nextEncCards(mesId) {
     const ss = stageSettings();
     const c = ctx();
     const message = c.chat[mesId];
+    // Compare the original for race detection, only send visible text to the helper.
+    const source = message?.mes;
+    const narration = visibleText(source);
     const swipe = message?.swipe_id;
     const st0 = stateAt(mesId);
     if (!st0.enc || !message) return;
     const validDeal = beginDeal(message);
     const current = () => {
         if (!validDeal() || !isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
-            || message?.mes !== narration || message?.swipe_id !== swipe) return null;
+            || message?.mes !== source || message?.swipe_id !== swipe) return null;
         const now = stateAt(mesId);
         return now.enc?.id === st0.enc.id && now.enc.round === st0.enc.round ? now : null;
     };
@@ -694,7 +706,7 @@ async function nextEncCards(mesId, narration) {
         st.enc.intent = X.cleanIntent(j?.intent) ?? st.enc.intent;
         if (j?.pose_ru) st.enc.pose = String(j.pose_ru).slice(0, 60);
         st.enc.options = X.cleanOptions(j?.options, st.enc.kind);
-        if (Array.isArray(j?.participants) && j.participants.length) {
+        if (st.enc.kind === 'combat' && Array.isArray(j?.participants) && j.participants.length) {
             st.enc.participants = X.cleanParticipants(j.participants, st.enc.kind, st, st.enc.participants);
             if (!st.enc.participants.some(p => p.name === st.enc.target)) st.enc.target = X.defaultTarget(st.enc);
         }
@@ -713,13 +725,14 @@ async function prepareEncounter(state, idx, { variant = null, identifyPartner = 
     const c = ctx();
     const ss = stageSettings();
     const message = c.chat[idx];
-    const narration = message?.mes;
+    const source = message?.mes;
+    const narration = visibleText(source);
     const swipe = message?.swipe_id;
     if (!message) return;
     const validDeal = beginDeal(message);
     const current = ({ starting = false } = {}) => {
         if (!validDeal() || !isActive() || ctx().chat !== c.chat || c.chat.at(-1) !== message
-            || message?.mes !== narration || message?.swipe_id !== swipe) return null;
+            || message?.mes !== source || message?.swipe_id !== swipe) return null;
         const now = stateAt(idx);
         if (now.enc?.id !== state.enc.id || now.enc.round !== 0 || (starting && now.enc.variant !== state.enc.variant)) return null;
         return now;
@@ -738,9 +751,9 @@ async function prepareEncounter(state, idx, { variant = null, identifyPartner = 
         const versions = kind === 'nsfw' ? X.NSFW_VARIANTS : X.COMBAT_VARIANTS;
         const next = X.startEncounter(now, {
             kind, variant: variant || (versions.includes(setup.variant) ? setup.variant : now.enc.variant),
-            partner: identifyPartner ? setup.partner || partner : partner,
+            partner: identifyPartner && kind !== 'nsfw' ? setup.partner || partner : partner,
             power: setup.power, role: setup.role, prefs: setup.prefs, title_ru: setup.title_ru,
-            forced, pose_ru: setup.pose_ru, intent: setup.intent, options: setup.options, participants: setup.participants,
+            forced, pose_ru: setup.pose_ru, intent: setup.intent, options: setup.options, participants: kind === 'nsfw' ? now.enc.participants : setup.participants,
         });
         next.enc.id = now.enc.id;
         writeSnapshot(idx, { state: next });
@@ -761,6 +774,7 @@ async function startEncounterFlow(kind, partner, variant = null, { forced = fals
     const state = currentState();
     if (state.enc?.status === 'active') { renderEnc(state); return; }
     const who = partner || (kind === 'nsfw' ? (Object.values(state.npcs).find(n => n.present)?.name || c.name2) : '');
+    if (kind === 'nsfw' && !E.canBeClose(state, who)) return toast().info('Нужны взаимность и приглашение в этой сцене. Загляни в «Связи».');
     const next = X.startEncounter(state, { kind, partner: who, variant, forced });
     writeSnapshot(idx, { state: next });
     renderHud(next);
@@ -800,6 +814,7 @@ function ensureEncDom() {
             const st = currentState();
             const name = (window.prompt('Кого добавить в сцену? (имя)') || '').trim();
             if (!st.enc || !name) return;
+            if (st.enc.kind === 'nsfw' && !E.canBeClose(st, name)) return toast().info('Персонаж пока не готов к сближению.');
             const side = st.enc.kind === 'nsfw' ? 'partner' : (window.confirm('«ОК» — союзник, «Отмена» — враг') ? 'ally' : 'enemy');
             const next = X.addTarget(st, name, side);
             writeSnapshot((ctx().chat?.length ?? 1) - 1, { state: next });
@@ -824,7 +839,7 @@ function ensureEncDom() {
             const idx = ctx().chat.length - 1;
             writeSnapshot(idx, { state: st });
             void ctx().saveChat();
-            void nextEncCards(idx, ctx().chat[idx].mes);
+            void nextEncCards(idx);
         })
         .on('click', '[data-act="enc-basic"]', () => {
             deals.delete(ctx().chat.at(-1));
@@ -839,7 +854,7 @@ function ensureEncDom() {
         })
         .on('click', '[data-act="enc-retry"]', () => {
             const idx = ctx().chat.length - 1;
-            void nextEncCards(idx, ctx().chat[idx].mes);
+            void nextEncCards(idx);
         })
         .on('click', '[data-opt]', function () { playCard(Number(this.dataset.opt)); })
         .on('click', '[data-act="enc-variant"]', switchVariant);
@@ -856,7 +871,7 @@ async function switchVariant() {
     const selected = X.setTarget(fresh, st.enc.target);
     writeSnapshot(idx, { state: selected });
     void ctx().saveChat();
-    void nextEncCards(idx, ctx().chat[idx].mes);
+    void nextEncCards(idx);
     haptic('tick');
 }
 
@@ -916,7 +931,7 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
             const set = X.optionSetup(st, o, { focus: encFocus });
             const pct = Math.round(set.odds.atLeastSuccess * 100);
             const fx = X.previewOption(st, o);
-            return `<button class="eg-ecard${dealCards ? ' eg-deal' : ''} eg-ek-${o.kind}${o.say ? ' eg-say' : ''}${set.edge ? ' eg-edge' : ''}" data-opt="${i}">
+            return `<button class="eg-ecard${dealCards ? ' eg-deal' : ''} eg-ek-${o.kind}${o.say ? ' eg-say' : ''}${set.edge ? ' eg-edge' : ''}" data-opt="${i}" ${set.locked ? 'disabled' : ''}>
                 <span class="eg-action-icon" aria-hidden="true">${E.SKILLS[o.skill]?.icon || '◆'}</span>
                 <b class="eg-elabel">${o.say ? '💬 ' : ''}${escapeHtml(o.ru)}${o.limit ? ' ⚠️' : ''}${set.locked ? ' 🔒' : ''}</b>
                 ${o.detail_ru ? `<span class="eg-edetail">${escapeHtml(o.detail_ru)}</span>` : o.risk_ru ? `<span class="eg-erisk">${escapeHtml(o.risk_ru)}</span>` : ''}
@@ -964,6 +979,7 @@ async function playCard(i) {
         return;
     }
     const set = X.optionSetup(st, o, { focus: encFocus });
+    if (set.locked) return;
     const dice = E.rollDice(Math.random, set.adv ? 3 : 2);
     const outcome = E.classifyDice(dice, set.mod, set.dc, 'risky', { lucky: set.lucky });
     const chatId = ctx().getCurrentChatId?.();
@@ -1181,15 +1197,42 @@ function ensureHud() {
             </div>
             <div class="eg-hud-row eg-hud-stats">
                 <span class="eg-harm"></span><button type="button" class="eg-stress" aria-label="Умения" title="Умения"></button>
-                <span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy"></span>
+                <button type="button" class="eg-play-open" aria-label="В сцене" title="В сцене">◇</button><span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy"></span>
             </div>
         </div>`);
     $('#chat').before(hud);
+    hud.find('.eg-play-open').on('click', event => { event.stopPropagation(); playMenu(); });
     hud.find('.eg-stress').on('click', event => { event.stopPropagation(); openAbilities(); });
     hud.on('click', () => openStateSheet('hero'));
 }
 
 const WEATHER_ICON = { clear: '☀️', rain: '🌧️', storm: '⛈️', snow: '❄️', fog: '🌫️', ash: '🌋' };
+
+function playMenu(name) {
+    if (!isActive() || isGenerating()) return;
+    const chat = ctx().chat;
+    const idx = chat.length - 1;
+    if (idx < 0 || pendingReports.has(chat[idx])) return toast().info('Дождись разбора хода.');
+    const guard = branchGuard(idx);
+    const state = currentState();
+    const person = name && E.resolveNpc(state, name);
+    const original = turnStamp(state);
+    const current = () => guard() && ctx().chat.length === idx + 1 && turnStamp(currentState()) === original && !isGenerating();
+    const direction = chat[idx].extra?.elephant_game?.direction;
+    const valid = direction && direction.hash === replyHash(chat[idx].mes) && stageSettings().sceneObjects !== false;
+    closeEgSheets();
+    openPlay(state, {
+        current, objects:valid ? cleanDirection(direction, chat[idx].mes)?.objects || [] : [],
+        magic:openAbilities, map:canOpenMap(state) ? () => openStateSheet('map') : null,
+        save(order) {
+            const now = currentState();
+            if (!current() || !now.play?.task || JSON.stringify(now.play.task) !== JSON.stringify(state.play.task)) return false;
+            now.play.order = order;
+            writeSnapshot(idx, { state:now });
+            return true;
+        },
+    }, person);
+}
 
 function clockProgress(c) {
     const kind = c.kind === 'threat' ? 'Угроза' : 'Цель';
@@ -1247,6 +1290,10 @@ function renderHud(state = currentState()) {
     ensureHud();
     document.body.classList.add('eg-active');
     const $h = $('#eg-hud');
+    const live = state.play;
+    const due = calendar(state)[0]?.minutes <= 30;
+    $h.find('.eg-play-open').toggle(!state.enc).attr('data-live', String(Boolean(live?.window || live?.task || live?.tell || due || live?.news?.length)))
+        .text(live?.window ? '⚡' : live?.task ? '✦' : live?.tell ? '◎' : due ? '◷' : live?.news?.length ? '✉' : '◇');
     $h.find('.eg-time').text(E.timeRu(state.time));
     $h.find('.eg-loc').text(state.location || '—');
     $h.find('.eg-weather').text(WEATHER_ICON[state.weather] || '');
@@ -1320,12 +1367,15 @@ function showCheckCard(state, v) {
         const baseMod = setup.mod;
         const canPush = state.stress < E.STRESS_MAX;
         let push = false;
+        let channel = false;
+        let item = null;
+        const bonus = () => (push ? 2 : channel ? 3 : 0) + (item ? setup.item.bonus : 0);
         let rerollLeft = setup.reroll;
         const $card = $('#eg-check');
         const nDice = adv ? 3 : 2;
 
         const render = () => {
-            const mod = baseMod + (push ? 2 : 0);
+            const mod = baseMod + bonus();
             const o = E.odds(mod, dc, pos, { adv, lucky });
             const pct = Math.round(o.atLeastSuccess * 100);
             const nearPct = Math.round(o.near * 100);
@@ -1341,7 +1391,7 @@ function showCheckCard(state, v) {
                     <span class="eg-badge">Сложность ${dc}</span>
                     ${v.intimacy_push ? '<span class="eg-badge eg-badge-bond">💗 дальше, чем она готова</span>' : ''}
                     ${adv ? '<span class="eg-badge eg-badge-perk">✨ талант: 3 кубика</span>' : ''}
-                    ${(() => { const g = E.gearFor(state, skill); return g ? `<span class="eg-badge eg-badge-perk">🎒 ${escapeHtml(g.name)} +${g.bonus}</span>` : ''; })()}
+                    ${(() => { const g = E.gearFor(state, skill, { passiveOnly:true }); return g ? `<span class="eg-badge eg-badge-perk">🎒 ${escapeHtml(g.name)} +${g.bonus}</span>` : ''; })()}
                     ${bond.why.map(w => `<span class="eg-badge eg-badge-bond">💞 ${escapeHtml(w)}</span>`).join('')}${cond.why.map(w => `<span class="eg-badge eg-badge-cond">⛓ ${escapeHtml(w)}</span>`).join('')}${cond.frees ? '<span class="eg-badge eg-badge-cond">🔓 успех освободит</span>' : ''}
                     <span class="eg-badge">${E.OUTCOMES.near.ru} · ${nearPct}%</span>
                     ${v.threat ? `<span class="eg-badge eg-badge-threat">⏳ ${escapeHtml(v.threat)}</span>` : ''}
@@ -1350,8 +1400,12 @@ function showCheckCard(state, v) {
                 <div class="eg-dice"><span class="eg-dice-set">${diceTray(nDice)}</span><div class="eg-roll-result"></div></div>
                 <div class="eg-actions">
                     <button class="eg-btn eg-btn-roll"><i class="fa-solid fa-dice"></i> Бросить</button>
-                    <button class="eg-btn eg-btn-push ${push ? 'eg-on' : ''}" ${canPush ? '' : 'disabled'}>⚡ Собраться <small>+2 · −1 сила</small></button>
+                    <button aria-pressed="${push}" class="eg-btn eg-btn-push ${push ? 'eg-on' : ''}" ${canPush ? '' : 'disabled'}>⚡ Собраться <small>+2 · −1 сила</small></button>
                 </div>
+                ${setup.item || setup.magic ? `<div class="eg-actions">
+                    ${setup.item ? `<button aria-pressed="${Boolean(item)}" class="eg-btn eg-btn-item ${item ? 'eg-on' : ''}">${escapeHtml(setup.item.name)}<small>Потратить 1 · +${setup.item.bonus}</small></button>` : ''}
+                    ${setup.magic ? `<button aria-pressed="${channel}" class="eg-btn eg-btn-channel ${channel ? 'eg-on' : ''}">✦ Усилить · +3 за 2 ⚡</button>` : ''}
+                </div>` : ''}
                 <button class="eg-link eg-btn-cancel">Отменить ход</button>`);
         };
         render();
@@ -1359,30 +1413,36 @@ function showCheckCard(state, v) {
         if (S().juice) haptic('tick');
 
         let rerolled = false;
+        let risk = false;
+        let rolling = false;
         const roll = async () => {
+            if (rolling) return;
+            rolling = true;
             $card.addClass('eg-has-roll');
             const dice = E.rollDice(Math.random, nDice);
             $card.removeAttr('data-tone').find('.eg-roll-result').removeAttr('data-tone').empty();
             globalThis.ElephantStage?.sound?.play('dice');
             await landDice($card[0], dice, gameMotion());
             if (S().juice) haptic('hit');
-            const mod = baseMod + (push ? 2 : 0);
+            const mod = baseMod + bonus();
             const outcome = E.classifyDice(dice, mod, dc, pos, { lucky });
             const o = E.OUTCOMES[outcome];
             revealRoll($card.find('.eg-roll-result'), dice, mod, dc, outcome);
             $card.attr('data-tone', o.tone);
             juiceOutcome(outcome);
-            const finish = () => { closeEgSheets(); resolve({ roll: true, push, dice, rerolled }); };
-            if (rerollLeft && (outcome === 'fail' || outcome === 'disaster')) {
+            const finish = () => { closeEgSheets(); resolve({ roll: true, push, dice, rerolled, risk, channel, item }); };
+            if (!rerolled && (rerollLeft || E.energyOf(state) >= (push ? 3 : channel ? 4 : 2)) && (outcome === 'fail' || outcome === 'disaster')) {
                 $card.find('.eg-after').remove();
-                $card.append(`<div class="eg-actions eg-after"><button class="eg-btn eg-btn-reroll">🔁 Второй шанс</button><button class="eg-btn eg-btn-accept">Принять</button></div>`);
-                $card.find('.eg-btn-reroll').one('click', () => { rerollLeft = false; rerolled = true; $card.find('.eg-after').remove(); roll(); });
+                $card.append(`<div class="eg-actions eg-after"><button class="eg-btn eg-btn-reroll">${rerollLeft ? '🔁 Второй шанс' : 'Рискнуть · −2 ⚡'}</button><button class="eg-btn eg-btn-accept">Принять</button></div>`);
+                $card.find('.eg-btn-reroll').one('click', () => { risk = !rerollLeft; rolling = false; rerollLeft = false; rerolled = true; $card.find('.eg-after').remove(); roll(); });
                 $card.find('.eg-btn-accept').one('click', finish);
                 return;
             }
             setTimeout(finish, 1500);
         };
-        $card.off('click').on('click', '.eg-btn-push', () => { push = !push; render(); haptic('tick'); })
+        $card.off('click').on('click', '.eg-btn-push', () => { if (rolling) return; push = !push; channel = false; render(); haptic('tick'); })
+            .on('click', '.eg-btn-item', () => { if (!rolling) { item = item ? null : setup.item.name; render(); } })
+            .on('click', '.eg-btn-channel', () => { if (!rolling) { push = false; channel = !channel; render(); } })
             .on('click', '.eg-btn-cancel', () => { closeEgSheets(); resolve({ cancel: true }); })
             .on('click', '.eg-btn-roll', roll);
     });
@@ -1676,7 +1736,7 @@ function abilitiesHtml(s, quick = false) {
         const target = learned && (a.magical || a.target) ? `<select data-ability-target aria-label="Цель"><option value="">${rows.length ? 'Выбери цель' : 'Нет целей рядом'}</option>${characters}</select>` : '';
         const learn = !learned && points ? `<button class="eg-btn eg-btn-soft" data-ability-learn="${a.id}">Изучить</button>` : '';
         const preview = learned && A.preview(state, { id: a.id, target: selected, option: Object.keys(a.options || {})[0] });
-        const cast = learned ? `<button class="eg-btn eg-btn-soft" data-ability-use="${a.id}" ${preview.available ? '' : 'disabled'}>Применить</button>` : '';
+        const cast = learned ? `<button class="eg-btn eg-btn-soft" data-ability-use="${a.id}" ${preview.available ? '' : 'disabled'}>Применить</button><button class="eg-btn eg-btn-soft" data-tune>Настроить</button>` : '';
         return `<div class="eg-perk ${learned ? 'eg-perk-own' : ''}" data-ability-card><b>${escapeHtml(a.name)}${learned?.mode ? ' · ' + escapeHtml(a.options?.[learned.mode]?.[0] || '') : ''}</b>
             ${learned ? `<small>Ранг ${a.rank}/3 · ${a.rank === 3 ? 'Мастер' : a.xp + '/' + (a.rank === 1 ? 5 : 10) + ' успехов'}</small>` : ''}
             ${partner ? `<small>Связка +1 · ${escapeHtml(partner)}</small>` : ''}
@@ -1835,12 +1895,22 @@ function openStateSheet(tab = 'hero') {
         card.querySelector('[data-ability-preview]').textContent = preview.text;
     }).on('click', '[data-ability-close]', closeEgSheets)
         .on('click', '[data-ability-all]', () => openStateSheet('abilities'))
-        .on('click', '[data-ability-use]', async function () {
+        .on('click', '[data-ability-use], [data-tune]', async function () {
         const el = this.closest('[data-ability-card]');
         const target = el?.querySelector('[data-ability-target]');
         if (target && !target.value) { toast().info('Выбери цель.'); return; }
+        const input = { id: el.querySelector('[data-ability-use]').dataset.abilityUse, technique: el.querySelector('[data-technique]')?.value,
+            target:target?.value, command: el.querySelector('[data-command]')?.value, option: el.querySelector('[data-ability-option]')?.value };
+        if (this.hasAttribute('data-tune')) {
+            const idx = ctx().chat.length - 1;
+            const guard = branchGuard(idx);
+            return tuneSpell(el.querySelector('b').textContent + ' → ' + input.target,
+                tune => A.preview(withAbilityWorld(currentState()), { ...input, tune }),
+                tune => { closeEgSheets(); void executeAbility({ ...input, tune }); },
+                () => guard() && ctx().chat.length === idx + 1 && !isGenerating());
+        }
         closeEgSheets();
-        await executeAbility({ id: this.dataset.abilityUse, technique: el?.querySelector('[data-technique]')?.value, target: target?.value, command: el?.querySelector('[data-command]')?.value, option: el?.querySelector('[data-ability-option]')?.value });
+        await executeAbility(input);
     }).on('click', '[data-card]', function () { openCard(this.dataset.card); })
         .on('click', '[data-hint]', function () { const k = this.dataset.hint; $b.find('.eg2-hint').each(function () { this.hidden = this.dataset.for !== k || !this.hidden; }); $b.find('.eg2-stat').removeClass('eg-on'); if (!$b.find(`.eg2-hint[data-for="${k}"]`).prop('hidden')) $(this).addClass('eg-on'); })
         .on('click', '[data-jtab]', function () { journalTab = this.dataset.jtab; openStateSheet('log'); })
@@ -1922,11 +1992,14 @@ function ladderHtml(n, state) {
         return `<div class="eg-st ${cls}" title="${st.ru}"><span>${idx <= r.ready ? st.icon : '🔒'}</span><small>${st.short || st.ru}</small></div>`;
     }).join('');
     let hint = '';
-    if (r.next == null) hint = '<b>Всё открыто.</b> Между вами больше нет запретов.';
+    if (n.court?.pause) hint = 'Персонаж обозначил границу. Дай время и дождись собственной инициативы.';
+    else if (r.next == null) hint = 'Вы очень близки. Учитывай настроение и ответ сейчас.';
     else {
-        const now = r.ready > r.reached ? `Готова на: <b>${E.STAGES[r.ready].ru.toLowerCase()}</b>.` : `Сейчас — не дальше: <b>${E.STAGES[r.ready].ru.toLowerCase()}</b>.`;
-        const why = r.sceneLimited
-            ? 'Для одного вечера уже достаточно — следующий шаг в другой сцене (или рискни броском).'
+        const now = r.ready > r.reached ? `Возможный шаг — <b>${E.STAGES[r.ready].ru.toLowerCase()}</b>.` : `Сейчас — не дальше <b>${E.STAGES[r.ready].ru.toLowerCase()}</b>.`;
+        const why = r.bondLimited && !r.missing.length
+            ? (!n.court?.mutual ? 'Нужен ответный интерес.' : 'Важны совместные события и свежая инициатива персонажа.')
+            : r.sceneLimited
+                ? 'Дай отношениям развиться — без спешки.'
             : `Для «${E.STAGES[r.next].ru.toLowerCase()}» нужно: ${r.missing.map(m => `${E.reqRu(m.key)} <b>${m.have}/${m.need}</b>`).join(', ')}.`;
         hint = `${now} ${why}`;
     }
@@ -2044,6 +2117,7 @@ function cardHtml(state, name) {
         <h4 class="eg-h">💡 Что ты о ней знаешь</h4>
         ${tastes ? `<div class="eg2-sec eg2-sec-list eg3-pad">${tastes}</div>` : '<p class="eg-muted eg-small">Пока ничего: вкусы, чувствительные места и границы открываются по ходу истории.</p>'}
         ${n.meets?.length ? `<h4 class="eg-h">🗓 Встречи <small class="eg-muted">${n.meetCount || n.meets.length}</small></h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${n.meets.slice(-8).reverse().map(m => `<div class="eg-tl-row"><span>📍</span><div><b>${escapeHtml(m.place || 'где-то')}</b><small>${fmt(m.time)} · ${agoRu(m.time, state.time)}</small></div></div>`).join('')}</div></div>` : ''}
+        <button class="eg-btn eg-btn-soft" data-talk>Разговор и воспоминания · ${n.court?.moments?.length || 0}</button>
         ${n.deeds?.length ? `<h4 class="eg-h">Что помнит персонаж</h4><ul class="eg-deeds">${n.deeds.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>` : ''}
         ${n.diary?.length ? `<h4 class="eg-h">📔 Дневник отношений</h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${n.diary.slice().reverse().map(d => `<div class="eg-tl-row"><span>•</span><div><b>${escapeHtml(d.ru)}</b><small>${fmt(d.time)}</small></div></div>`).join('')}</div></div>` : ''}
         ${n.plan?.known && !n.plan.completedAt ? `<h4 class="eg-h">Что планирует персонаж</h4><div class="eg2-sec eg3-pad"><b>${escapeHtml(n.plan.goal)}</b><div>${escapeHtml(n.plan.step)}</div>${n.plan.dueAt ? `<small>План на ${escapeHtml(E.timeRu(n.plan.dueAt))}</small>` : ''}</div>` : ''}
@@ -2076,6 +2150,7 @@ export function openCard(name) {
     };
     paintCard();
     $b.off('click').on('click', '[data-scope]', function () { cardScope = this.dataset.scope; paintCard(true); haptic('tick'); })
+        .on('click', '[data-talk]', () => playMenu(who))
         .on('click', '[data-card-back]', () => (isActive() ? openStateSheet('people') : closeEgSheets()))
         .on('click', '[data-merge]', async function () {
             const other = this.dataset.merge;
@@ -2521,7 +2596,7 @@ function registerCommands() {
         const v = { check: true, skill, dc: Number(dc), action_en: rest.join(' ') || 'act', label_ru: rest.join(' ') || 'Проверка', position: 'risky' };
         const choice = await showCheckCard(st, v);
         if (choice.cancel) return '';
-        const { state, record } = E.resolveCheck(st, v, { push: choice.push, dice: choice.dice, rerolled: choice.rerolled });
+        const { state, record } = E.resolveCheck(st, v, { push: choice.push, dice: choice.dice, rerolled: choice.rerolled, risk:choice.risk, channel:choice.channel, item:choice.item });
         writeSnapshot(ctx().chat.length - 1, { state });
         await ctx().saveChat();
         renderHud(state);
@@ -2570,6 +2645,8 @@ function patchBack() {
     if (!st || st.__egBack) return;
     const original = st.handleBack;
     st.handleBack = () => {
+        const activePlay = document.querySelector('dialog.eg-play[open]');
+        if (activePlay) { activePlay.close(); return true; }
         if ($('#eg-check').hasClass('eg-open')) return true; // the roll must be answered
         if (closeEgSheets()) return true;
         return original();
@@ -2582,7 +2659,7 @@ export async function init() {
     const c = ctx();
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
-    ev.on(et.CHAT_CHANGED, () => { enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
+    ev.on(et.CHAT_CHANGED, () => { document.querySelector('dialog.eg-play')?.close(); enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open [data-ability-card]').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
     ev.on(et.CHAT_COMPLETION_PROMPT_READY, protectStoryPrompt);
     ev.on(et.GENERATE_AFTER_COMBINE_PROMPTS, protectStoryPrompt);
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {
@@ -2603,7 +2680,7 @@ export async function init() {
     ensureSheets();
     addHubTile();
     setTimeout(() => { addHubTile(); patchBack(); }, 1500);
-    globalThis.ElephantGame = { isActive, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
+    globalThis.ElephantGame = { isActive, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, playMenu, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
     refresh();
     log('game mode ready');
 }

@@ -1,3 +1,5 @@
+import { visibleText } from '../stage/visible.js';
+import { render as renderPrompt } from '../game/prompts.js';
 import { openPromptEditor } from '../ooc/index.js';
 /*
  * Elephant Core — the mobile chat screen.
@@ -165,19 +167,8 @@ function escapeHtml(s) {
 
 // ------------------------------------------------------------------ reply ideas
 
-const IDEAS_PROMPT = `You suggest what {{user}} could do or say next in an interactive story. {{user}} is the player; {{char}}'s narrator runs the world.
-
-{{state}}Recent story:
-<story>
-{{messages}}
-</story>
-{{game}}
-Give THREE distinct options for {{user}}'s next move, each a single short first-person line (max 15 words) that mixes action and/or speech in the story's style, e.g. *I step closer.* "Then prove it."
-1. bold — direct, takes a risk; 2. careful — cautious or clever; 3. unexpected — a surprising but in-character turn.
-Reply with ONE line of minified JSON: {"options":[{"tone":"bold","en":"...","ru":"то же по-русски"},{"tone":"careful","en":"...","ru":"..."},{"tone":"unexpected","en":"...","ru":"..."}]}`;
-
-let ideasFor = -1;
-let ideasBusy = false;
+let ideasVersion = 0;
+let ideasTimer;
 
 function ensureIdeasBar() {
     if (document.getElementById('ec-ideas')) return;
@@ -229,6 +220,10 @@ function quickActions() {
     const state = game?.isActive() ? game.currentState() : null;
     const actions = [];
     if (ctx().chat?.length) actions.push(['ooc', 'Редактор инструкций OOC', 'fa-pen', () => openPromptEditor()]);
+    if (state && !state.enc && game.playMenu && ctx().chat?.length) {
+        const label = state.play?.window ? 'Момент для действия' : state.play?.task ? 'Мини-сцена' : 'В сцене';
+        actions.push(['scene', label, 'fa-compass', () => game.playMenu()]);
+    }
     if (state) actions.push(['abilities', 'Умения', 'fa-wand-magic-sparkles', () => game.openAbilities()]);
     if (state && game.canOpenMap(state)) actions.push(['map', 'Карта', 'fa-map', () => game.openStateSheet('map')]);
     if (state?.items?.length) actions.push(['items', 'Инвентарь', 'fa-box-open', () => game.openStateSheet('items')]);
@@ -256,55 +251,65 @@ function quickActions() {
 }
 
 function clearIdeas() {
+    ideasVersion++;
+    clearTimeout(ideasTimer);
     $('#ec-ideas').empty().removeClass('ec-show');
 }
 
 function recentStory(n = 6) {
     return (ctx().chat ?? []).filter(m => !m.is_system && m.mes).slice(-n)
-        .map(m => `${m.name}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(0, 900)}`).join('\n\n');
+        .map(m => `${m.name}: ${visibleText(m.mes).slice(-1000)}`).join('\n\n');
 }
 
 async function loadIdeas(force = false) {
     const c = ctx();
     const id = lastMesId();
     const last = c.chat?.[id];
-    if (!last || last.is_user || ideasBusy) return;
-    if (!force && ideasFor === id) return;
+    if (!last || last.is_user || last.is_system) return;
+    if (!force && $('#ec-ideas').children().length) return;
     const ss = stageSettings();
     if (!hasHelper(ss)) { if (force) toast().info('Выберите служебную модель в «Сцена и арт»'); return; }
-    ideasBusy = true;
-    ideasFor = id;
+    clearIdeas();
+    const version = ideasVersion;
+    const chat = c.chat, swipe = last.swipe_id, source = last.mes;
+    const current = () => version === ideasVersion && ctx().chat === chat && chat.at(-1) === last
+        && last.swipe_id === swipe && last.mes === source && S().ideas !== 'off';
     ensureIdeasBar();
     $('#ec-ideas').addClass('ec-show').html('<div class="ec-idea ec-loading"><i class="fa-solid fa-lightbulb fa-beat-fade"></i> Думаю над вариантами…</div>');
     try {
-        const game = globalThis.ElephantGame?.isActive?.() ? `\nGame state: ${globalThis.ElephantGame.engine.stateSummary(globalThis.ElephantGame.currentState()).slice(0, 700)}\n` : '';
+        const api = globalThis.ElephantGame;
+        const gameState = api?.isActive?.() ? api.currentState() : null;
         const state = memoryState();
-        const prompt = IDEAS_PROMPT
-            .replaceAll('{{state}}', state ? `Story state:\n<state>\n${state.slice(0, 2000)}\n</state>\n\n` : '')
-            .replaceAll('{{messages}}', recentStory())
-            .replaceAll('{{game}}', game)
-            .replaceAll('{{user}}', c.name1).replaceAll('{{char}}', c.name2);
-        const out = await callHelper(ss, 'You write short, vivid player options for interactive fiction. Output only JSON.', prompt, 320, { json: true });
-        if (lastMesId() !== id) return;
+        const prompt = renderPrompt('player_ideas', {
+            state: state ? 'Story state:\n<state>\n' + visibleText(state).slice(0,2000) + '\n</state>\n' : '',
+            messages:recentStory(), user:c.name1, char:c.name2,
+            game:gameState ? 'Game state: ' + api.engine.stateSummary(gameState).slice(0,700)
+                + '\nVisible opening: ' + (gameState.play?.window?.quote || 'none') : '',
+        });
+        const out = await callHelper(ss, 'You write short, vivid player options for interactive fiction. Output only JSON.', prompt, 480,
+            { json:true, requireComplete:true, task:'Варианты ответа' });
+        if (!current()) return;
         const m = String(out).match(/\{[\s\S]*\}/);
         const options = m ? JSON.parse(m[0]).options : null;
-        if (!Array.isArray(options) || !options.length) throw new Error('пустой ответ');
-        renderIdeas(options.slice(0, 3));
+        const usable = (Array.isArray(options) ? options : []).filter(o =>
+            [o?.en,o?.ru].some(line => typeof line === 'string' && line.trim() && line.length <= 420)
+            && [o?.en,o?.ru].every(line => line == null || (typeof line === 'string' && !/^\s*\//.test(line) && line.length <= 420)));
+        if (!usable.length) throw new Error('пустой ответ');
+        renderIdeas(usable.slice(0, 3),current);
     } catch (e) {
+        if (!current()) return;
         log('ideas failed', e);
         $('#ec-ideas').html(`<div class="ec-idea ec-loading">Не получилось: ${escapeHtml(e.message || e)}</div>`);
-        setTimeout(clearIdeas, 3000);
-    } finally {
-        ideasBusy = false;
+        ideasTimer = setTimeout(clearIdeas, 3000);
     }
 }
 
 const TONE = { bold: ['🔥', 'Смело'], careful: ['🛡', 'Осторожно'], unexpected: ['🎲', 'Неожиданно'] };
 
-function renderIdeas(options) {
+function renderIdeas(options, current) {
     const $bar = $('#ec-ideas').empty().addClass('ec-show');
     for (const o of options) {
-        const [icon, label] = TONE[o.tone] || ['✨', ''];
+        const [icon, label] = Object.hasOwn(TONE,o.tone) ? TONE[o.tone] : ['✨', ''];
         const $b = $(`<button class="ec-idea" data-tone="${escapeHtml(o.tone)}"><small>${icon} ${label}</small><span>${escapeHtml(o.ru || o.en)}</span></button>`);
         // A scroll through the bar must never pick an idea: only a still tap sends, a still hold edits.
         let held = false;
@@ -318,21 +323,24 @@ function renderIdeas(options) {
             x0 = p.clientX; y0 = p.clientY;
             held = false; moved = false;
             clearTimeout(t);
-            t = setTimeout(() => { if (!moved) { held = true; useIdea(o, false); haptic('tick'); } }, 550);
+            t = setTimeout(() => { if (!moved && current() && $b[0].isConnected) { held = true; useIdea(o, false); haptic('tick'); } }, 550);
         })
             .on('touchmove mousemove', (e) => {
                 const p = pos(e.originalEvent ?? e);
                 if (Math.abs(p.clientX - x0) > 8 || Math.abs(p.clientY - y0) > 8) { moved = true; clearTimeout(t); }
             })
             .on('touchend mouseup mouseleave touchcancel', () => clearTimeout(t))
-            .on('click', (e) => { if (held || moved) { e.preventDefault(); return; } useIdea(o, true); });
+            .on('click', (e) => { if (held || moved || !current()) { e.preventDefault(); return; } useIdea(o, true); });
         $bar.append($b);
     }
 }
 
 function useIdea(o, send) {
     const $ta = $('#send_textarea');
-    $ta.val(o.en).trigger('input');
+    if (!$ta.length || $ta.prop('disabled')) return;
+    const draft = $ta.val() || '';
+    if (draft.trim()) send = false;
+    $ta.val((draft.trim() ? draft + '\n' : '') + (o.en?.trim() || o.ru.trim())).trigger('input');
     clearIdeas();
     if (send) $('#send_but').trigger('click');
     else $ta.trigger('focus');
@@ -368,9 +376,9 @@ export async function init() {
     ev.on(et.MESSAGE_RECEIVED, (_id, type) => {
         clearIdeas();
         if (type === 'impersonate') return;
-        if (S().ideas === 'auto') setTimeout(() => loadIdeas(false), 400);
+        if (S().ideas === 'auto') ideasTimer = setTimeout(() => loadIdeas(false), 400);
     });
-    for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.GENERATION_STARTED]) if (e) ev.on(e, () => { closeQuick(); clearIdeas(); });
+    for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.GENERATION_STARTED]) if (e) ev.on(e, () => { closeQuick(); clearIdeas(); });
 
     document.addEventListener('et-settings-refresh', () => {
         const $body = $('#et-sheet-stage .et-sheet-body .et-settings, #elephant_stage_settings .et-settings').first();

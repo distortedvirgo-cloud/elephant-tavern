@@ -60,3 +60,33 @@ export function buildPlaces(initial, chat, state) {
     }
     return { current, nodes, route };
 }
+
+// A compact winding path in discovery order keeps long linear journeys adjacent.
+// Route shortcuts around the rectangles via gutters, even for cyclic graphs.
+export function gridLayout(count, width, height) {
+    const columns = Math.max(1, Math.ceil(Math.sqrt(count * (height + 44) / (width + 44))));
+    const stride = width + 44;
+    const pitch = height + 44;
+    const positions = Array.from({ length:count }, (_, i) => {
+        const row = Math.floor(i / columns);
+        const col = row % 2 ? columns - 1 - i % columns : i % columns;
+        return { x:(col + .5) * stride, y:(row + .5) * pitch };
+    });
+    function link(from, to) {
+        const a = positions[from], b = positions[to];
+        const dx = Math.sign(b.x - a.x), dy = Math.sign(b.y - a.y);
+        if (!dy && Math.abs(b.x - a.x) === stride) return [
+            { x:a.x + dx * width / 2, y:a.y }, { x:b.x - dx * width / 2, y:b.y },
+        ];
+        if (!dx && Math.abs(b.y - a.y) === pitch) return [
+            { x:a.x, y:a.y + dy * height / 2 }, { x:b.x, y:b.y - dy * height / 2 },
+        ];
+        const lx = a.x + (dx || 1) * (width / 2 + 19);
+        const ly = b.y - (dy || 1) * (height / 2 + 19);
+        return [
+            { x:a.x + (dx || 1) * width / 2, y:a.y }, { x:lx, y:a.y },
+            { x:lx, y:ly }, { x:b.x, y:ly }, { x:b.x, y:b.y - (dy || 1) * height / 2 },
+        ];
+    }
+    return { positions, link, width:columns * stride, height:Math.ceil(count / columns) * pitch };
+}

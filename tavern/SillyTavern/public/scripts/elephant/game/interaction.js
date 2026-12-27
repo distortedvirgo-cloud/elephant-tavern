@@ -1,0 +1,191 @@
+import { secretRedactor } from './story-memory.js';
+import { placeKey } from './place-history.js';
+
+// Only visible evidence can become a clickable clue. Never expose a private NPC plan.
+const text = (value, max = 96) => typeof value === 'string' && value.length <= max && !/[<>{}\n\r]/.test(value) ? value.trim() : '';
+function accent(value) {
+    if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) return '#efbb79';
+    const rgb = value.slice(1).match(/../g).map(pair => parseInt(pair,16));
+    // Keep model-selected accents readable against the dark sheet.
+    return '#' + rgb.map(c => Math.round(115 + c * 140 / 255).toString(16)).join('');
+}
+
+const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : [];
+const key = value => value.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const games = {
+    terminal:'⌨ Сигнал', ritual:'✧ Руны', search:'⌖ Осмотр', mix:'◒ Рецепт',
+    bargain:'◇ Переговоры', room:'▦ Комната', chat:'✉ Переписка', cards:'♠ Карты',
+};
+
+export function scenePlay(s, report, reply, objects = []) {
+    const old = s.play || {};
+    const raw = report?.play || {};
+    const redact = secretRedactor(s);
+    const safe = value => !redact || redact(value) === value;
+    const evidence = value => {
+        const quote = text(value, 200);
+        return quote.length >= 4 && safe(quote) && reply.includes(quote) ? quote : '';
+    };
+    const recent = old.scene === s.scene && placeKey(old.place) === placeKey(s.location);
+    const play = s.play = { scene:s.scene, place:s.location, props:recent ? (old.props || []).filter(p => safe(p.quote) && s.turn - p.turn <= 5) : [],
+        news:(old.news || []).filter(row => row.until >= s.turn && safe(row.quote)), turn:s.turn };
+    for (const row of list(raw.news, 3)) {
+        const quote = evidence(row?.quote);
+        const place = text(row?.place, 60);
+        if (!quote) continue;
+        const id = place && placeKey(quote).includes(placeKey(place)) ? place : '';
+        play.news = [...play.news.filter(item => item.quote !== quote), { quote, place:id, until:s.turn + 6 }].slice(-6);
+    }
+    if (s.enc) return;
+    for (const change of list(raw.props, 4)) {
+        const name = key(text(change?.name));
+        const quote = evidence(change?.quote);
+        const item = play.props.find(p => key(p.name) === name);
+        if (!item || !quote || !key(quote).includes(name)) continue;
+        if (change.removed === true) play.props = play.props.filter(p => p !== item);
+        else Object.assign(item, { quote, turn:s.turn });
+    }
+    for (const item of objects) {
+        const name = key(item.name);
+        const fact = list(raw.props, 4).find(p => key(text(p?.name)) === name && evidence(p.quote)
+            && key(p.quote).includes(key(item.quote)));
+        if (fact?.removed === true || !safe(item.name) || !safe(item.quote) || !safe(item.excerpt)) continue;
+        const prior = play.props.find(p => key(p.name) === name);
+        play.props = [...play.props.filter(p => p !== prior), { name:item.name, quote:fact?.quote || item.excerpt || prior?.quote || item.quote, turn:s.turn }].slice(-8);
+    }
+    const w = raw.window;
+    const actions = [...new Set(list(w?.actions, 3).map(a => text(a)).filter(a => a && safe(a)))];
+    if (evidence(w?.quote) && actions.length) play.window = { quote:w.quote, actions };
+    const clue = evidence(raw.tell);
+    if (clue && (s.skills?.insight ?? 1) >= 2) play.tell = clue;
+    const task = raw.task;
+    const title = text(task?.title, 48);
+    const steps = list(task?.steps, 5).map(a => text(a, 42)).filter(Boolean);
+    if (title && safe(title) && steps.every(safe) && evidence(task?.quote) && typeof task.kind === 'string' && Object.hasOwn(games, task.kind) && new Set(steps).size === steps.length && steps.length >= 3) {
+        play.task = { title, quote:task.quote, kind:task.kind, steps, accent:accent(task.accent) };
+        if (['search','room','chat'].includes(task.kind)) {
+            play.task.excerpts = steps.map((step,i) => {
+                const quote = evidence(task.excerpts?.[i]);
+                return quote && key(quote).includes(key(step)) ? quote : '';
+            });
+        }
+        if (task.kind === 'bargain') {
+            play.task.offers = list(task.offers,3).map(a => text(a,60)).filter(a => a && safe(a));
+        }
+    }
+}
+
+export function playContext(s) {
+    const play = s.play;
+    if (!play) return '';
+    return JSON.stringify({ objects:play.props?.map(p => [p.name,p.quote]), opening:play.window?.quote,
+        heard:play.news?.map(row => row.quote).slice(-3), result:play.result });
+}
+
+// A puzzle result is committed only on sending its matching draft. A swipe can replay it.
+export function resolveTask(task, order) {
+    if (!Array.isArray(task?.steps) || task.steps.length < 3 || task.steps.length > 5) return null;
+    if (task.kind === 'cards') {
+        if (!Array.isArray(order) || order.length !== 2 || !order.every(Number.isInteger)
+            || order[0] < 0 || order[0] >= task.steps.length || order[1] < 0 || order[1] > 2) return null;
+        const action = task.title + ' — ' + task.steps[order[0]] + ', риск ' + ['малый','средний','высокий'][order[1]];
+        return { action, draft:'*' + action + '.*', risk:order[1] };
+    }
+    if (!['mix','terminal','ritual'].includes(task.kind) || !Array.isArray(order) || order.length !== task.steps.length || new Set(order).size !== order.length
+        || !order.every(i => Number.isInteger(i) && i >= 0 && i < task.steps.length)) return null;
+    const success = order.every((n,i) => n === i);
+    const action = task.title + ' — ' + order.map(i => task.steps[i]).join(' → ');
+    return { success, action, draft:'*' + action + '.*' };
+}
+
+export function commitTask(state, message, random = Math.random) {
+    const play = state.play;
+    const result = resolveTask(play?.task, play?.order);
+    if (!result || play.turn !== state.turn || message.trim() !== result.draft || state.enc) return false;
+    if (result.risk != null) {
+        // Draw only at send time. No stake is debited or credited from prose.
+        const draw = () => Math.min(13, 1 + Math.floor(random() * 13));
+        const player = draw(), rival = draw();
+        play.result = { action:result.action, player, rival, risk:result.risk,
+            outcome:player === rival ? 'tie' : player > rival ? 'win' : 'loss' };
+    } else play.result = { action:result.action, sequenceCorrect:result.success };
+    delete play.task;
+    delete play.order;
+    return true;
+}
+
+export function recall(n) {
+    return [...new Set([...(n.deeds || []), ...(n.diary || []).map(d => d.ru || d.en)].filter(Boolean))].reverse().slice(0, 20);
+}
+
+export function approaches(n) {
+    const choices = [
+        ['Выслушать', '«' + n.name + ', что для тебя сейчас важно?»'],
+        ['Предложить помощь', '«' + n.name + ', чем я могу помочь?»'],
+    ];
+    if (n.court?.pause) return [['Дать пространство', 'Принимаю ответ и меняю тему.'], choices[1]];
+    if (n.court?.concern) choices.push(['Обсудить сомнение', 'Вспоминаю слова «' + n.court.concern + '» и спрашиваю, как можно учесть это.']);
+    if (n.trust >= 12) choices.push(['Встретиться вдвоём', '«' + n.name + ', хочешь как-нибудь встретиться вдвоём? Где тебе было бы удобно?»']);
+    if (n.affection >= 10) choices.push(['Рассказать о чувствах', '«' + n.name + ', ты мне нравишься. А что чувствуешь ты?»']);
+    if (n.court?.mutual) choices.push(['Обсудить следующий шаг', '«' + n.name + ', чего тебе сейчас хочется? На чём остановимся?»']);
+    return choices;
+}
+
+// One evidenced response per person per turn. A refusal needs a new, unsolicited invitation.
+export function court(n, input, s, reply, restricted) {
+    const signal = input?.bond;
+    const quote = text(signal?.quote, 200);
+    if (!quote || quote.length < 4 || !reply.includes(quote)
+        || !['support','mutual','invite','pause','pressure'].includes(signal.kind)) return;
+    const c = n.court ??= { moments:[] };
+    const objection = text(signal.concern, 130);
+    if (objection && quote.includes(objection)) c.concern = objection;
+    if (['pause','pressure'].includes(signal.kind)) {
+        c.pause = true;
+        c.pauseAt = s.turn;
+        c.mutual = false;
+        delete c.invite;
+        return;
+    }
+    if (!n.present || restricted || c.pauseAt === s.turn || c.last === s.turn || c.moments.some(m => key(m.quote) === key(quote))) return;
+    if (c.pause && signal.kind !== 'invite') return;
+    c.last = s.turn;
+    c.moments = [...c.moments, { quote, turn:s.turn, kind:signal.kind }].slice(-8);
+    if (signal.kind !== 'support') c.mutual = true;
+    if (signal.kind === 'invite') {
+        c.pause = false;
+        delete c.concern;
+        c.invite = { scene:s.scene, turn:s.turn };
+    }
+}
+
+export function bondLimit(n, opts) {
+    const c = n.court;
+    if (c?.pause) return 0;
+    const count = c?.moments?.length || 0;
+    if (!c?.mutual || count < 2) return 1;
+    const invited = c.invite && c.invite.scene === opts.scene && c.invite.turn <= opts.turn && opts.turn - c.invite.turn <= 2;
+    return Math.min(invited ? 8 : 2, count + (opts.pace === 'fast' ? 1 : 0));
+}
+
+// Only commitments already made known to the player can appear as reminders.
+// Recompute them from the branch snapshot. No notifications based on hidden plans.
+export function calendar(state) {
+    const redact = secretRedactor(state);
+    const rows = [];
+    for (const n of Object.values(state.npcs)) {
+        const p = n.plan;
+        if (!p?.known || !p.dueAt || p.completedAt || p.blocked) continue;
+        const minutes = (Date.parse(p.dueAt + 'Z') - Date.parse(state.time + 'Z')) / 60000;
+        const quote = n.name + ' · ' + p.step;
+        if (!Number.isFinite(minutes) || minutes < 0 || (redact && redact(quote) !== quote)) continue;
+        rows.push({ quote, minutes, at:p.dueAt, place:p.destination && (!redact || redact(p.destination) === p.destination) ? p.destination : '' });
+    }
+    return rows.sort((a,b) => a.minutes - b.minutes).slice(0, 6);
+}
+
+export function sharedDebts(s, n) {
+    const id = Object.keys(s.npcs).find(k => s.npcs[k] === n);
+    return (s.obligations || []).filter(row => row.status === 'open' &&
+        ((row.from === id && row.to === '@player') || (row.to === id && row.from === '@player'))).slice(-4);
+}

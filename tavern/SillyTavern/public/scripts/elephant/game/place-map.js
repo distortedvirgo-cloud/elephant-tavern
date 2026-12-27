@@ -1,6 +1,7 @@
+import { calendar } from './interaction.js';
 import dagre from '../../../lib/dagre/dagre-1.1.5.js';
 
-import { buildPlaces, placeKey } from './place-history.js';
+import { buildPlaces, placeKey, gridLayout } from './place-history.js';
 
 const width = 128;
 const height = 56;
@@ -14,11 +15,25 @@ function placeGraph(nodes) {
             else graph.setEdge(id, to, { both: false });
         }
     }
-    if (nodes.length) dagre.layout(graph);
+    if (nodes.length > 32 || graph.edgeCount() > 54) {
+        const layout = gridLayout(nodes.length, width, height);
+        Object.assign(graph.graph(), { width:layout.width, height:layout.height, grid:true });
+        for (const id of graph.nodes()) Object.assign(graph.node(id), layout.positions[id]);
+        for (const edge of graph.edges()) graph.edge(edge).points = layout.link(edge.v, edge.w);
+    } else if (nodes.length) dagre.layout(graph);
     return graph;
 }
 
 export function renderMap(panel, initial, chat, state, escape, travel) {
+    const events = [...(state?.play?.news || []), ...calendar(state).map(row => ({ ...row, quote:row.at.slice(11,16) + ' · ' + row.quote }))];
+    const news = new Map();
+    for (const event of events) {
+        const id = placeKey(event.place);
+        if (!id) continue;
+        if (!news.has(id)) news.set(id, []);
+        news.get(id).push(event);
+    }
+    const newsAt = label => news.get(placeKey(label)) || [];
     const { nodes, current, route } = buildPlaces(initial, chat, state);
     const graph = placeGraph(nodes);
     panel.className = 'eg-atlas';
@@ -35,19 +50,21 @@ export function renderMap(panel, initial, chat, state, escape, travel) {
             <select class="text_pole" aria-label="Найти место">${ids.map(id => `<option value="${id}">${escape(graph.node(id).label)}</option>`).join('')}</select>
             <button data-map="here" ${current === undefined ? 'disabled' : ''}>Где я</button>
         </div>
+        ${events.length ? `<div class="eg-map-events">${nodes.filter(n => newsAt(n.label).length).map(n =>
+            `<button data-exit="${n.id}">✉ ${escape(n.label)}</button>`).join('')}</div>` : ''}
         <div class="eg-map-view" tabindex="0" aria-label="Схема переходов">
             <div class="eg-map-size"><div class="eg-map-plane">
                 <svg width="${size.width}" height="${size.height}" aria-hidden="true">
                     <defs><marker id="eg-map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#bac2ce"/></marker></defs>
                     ${graph.edges().map(edge => {
                         const { points, both } = graph.edge(edge);
-                        return `<polyline data-path="${edge.v}-${edge.w}" points="${points.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#949ba7" stroke-width="2" marker-end="url(#eg-map-arrow)" ${both ? 'marker-start="url(#eg-map-arrow)"' : ''}/>`;
+                        return `<polyline ${size.grid && points.length > 2 ? 'class="eg-shortcut"' : ''} data-path="${edge.v}-${edge.w}" points="${points.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#949ba7" stroke-width="2" marker-end="url(#eg-map-arrow)" ${both ? 'marker-start="url(#eg-map-arrow)"' : ''}/>`;
                     }).join('')}
                 </svg>
                 ${ids.map(id => {
                     const node = graph.node(id);
                     return `<button class="eg-map-node" data-node="${id}" data-current="${id === current}" style="left:${node.x - width / 2}px;top:${node.y - height / 2}px;width:${width}px;height:${height}px" title="${escape(node.label)}">
-                        <span>${escape(node.label)}</span>${id === current ? '<small>Вы здесь</small>' : ''}
+                        <span>${newsAt(node.label).length ? '✉ ' : ''}${escape(node.label)}</span>${id === current ? '<small>Вы здесь</small>' : ''}
                     </button>`;
                 }).join('')}
             </div></div>
@@ -83,7 +100,10 @@ export function renderMap(panel, initial, chat, state, escape, travel) {
             edges.add(path[i - 1] + '-' + path[i]);
             edges.add(path[i] + '-' + path[i - 1]);
         }
-        for (const el of plane.querySelectorAll('[data-path]')) el.classList.toggle('eg-route', edges.has(el.dataset.path));
+        for (const el of plane.querySelectorAll('[data-path]')) {
+            el.classList.toggle('eg-route', edges.has(el.dataset.path));
+            if (el.classList.contains('eg-shortcut')) el.classList.toggle('eg-linked', el.dataset.path.split('-').includes(id));
+        }
         for (const el of plane.querySelectorAll('[data-node]')) el.classList.toggle('eg-route', steps.has(el.dataset.node));
         const link = (to, symbol) => `<button data-exit="${to}">${symbol} ${escape(nodes[to].label)}</button>`;
         const back = [...arrivals].filter(from => !exits.has(from));
@@ -92,7 +112,7 @@ export function renderMap(panel, initial, chat, state, escape, travel) {
             ? `<div class="eg-route-steps">${path.map(at => escape(nodes[at].label)).join(' → ')}</div>`
             : id === current ? '' : '<small>Обратный путь пока не проверен.</small>';
         const next = explore ? id : path[1];
-        detail.innerHTML = `<b>${escape(label)} · посещений ${visits}</b>${directions}
+        detail.innerHTML = `<b>${escape(label)} · посещений ${visits}</b>${newsAt(label).map(row => `<small>✉ ${escape(row.quote)}</small>`).join('')}${directions}
             ${next !== undefined && travel ? `<button class="eg-route-go" data-next="${next}" data-explore="${explore}">${explore ? 'Проверить путь' : 'Первый шаг'} → ${escape(nodes[next].label)}</button><small>Действие появится в поле ввода</small>` : ''}
             ${exits.size ? '<small>Пройденные выходы</small>' + [...exits].map(to => link(to, '→')).join('') : ''}
             ${back.length ? '<small>Входы · возврат не проверен</small>' + back.map(from => link(from, '←')).join('') : ''}`;
@@ -105,7 +125,7 @@ export function renderMap(panel, initial, chat, state, escape, travel) {
         const query = placeKey(search.value);
         results.hidden = !query;
         if (!query) return;
-        const found = nodes.filter(node => placeKey(node.label).includes(query));
+        const found = nodes.filter(node => placeKey(node.label).includes(query)).slice(0, 40);
         results.innerHTML = found.map(node => `<button data-exit="${node.id}">${escape(node.label)}</button>`).join('')
             || '<small>Такого места пока нет на карте</small>';
     };

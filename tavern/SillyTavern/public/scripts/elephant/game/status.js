@@ -140,12 +140,12 @@ export function add(holder, id0, { left = null, by = '' } = {}) {
     holder.statuses.push(entry);
     return entry;
 }
-export function addAbility(holder, key, { left, by = '', variant = '', detail = '' } = {}) {
+export function addAbility(holder, key, { left, by = '', variant = '', detail = '', sustained = false } = {}) {
     const id = `ability:${key}`;
     const rule = abilityDefinition(id);
     if (!holder || !rule || !modelDuration(left) || has(holder, id)) return null;
     holder.statuses = listOf(holder);
-    const entry = { id, left: Math.min(left, rule.left + 2), duration: Math.min(left, rule.left + 2), by: effectText(by), variant, detail: effectText(detail) };
+    const entry = { id, left: Math.min(left, rule.left + (sustained ? 4 : 2)), duration: Math.min(left, rule.left + (sustained ? 4 : 2)), by: effectText(by), variant, detail: effectText(detail) };
     holder.statuses.push(entry);
     return entry;
 }
