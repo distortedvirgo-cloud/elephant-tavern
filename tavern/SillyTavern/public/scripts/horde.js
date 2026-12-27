@@ -50,7 +50,7 @@ async function getWorkers(force) {
 /**
  * Gets the available models from Horde.
  * @param {boolean} force Do a force refresh of the models
- * @returns {Promise<Array>} Array of models
+ * @returns {Promise<Array|null>} Array of models, or null if unavailable
  */
 async function getModels(force) {
     const response = await fetch('/api/horde/text-models', {
@@ -58,9 +58,9 @@ async function getModels(force) {
         headers: getRequestHeaders(),
         body: JSON.stringify({ force }),
     });
+    if (!response.ok) return null;
     const data = await response.json();
-    console.log('getModels', data);
-    return data;
+    return Array.isArray(data) ? data.filter(model => typeof model?.name === 'string') : null;
 }
 
 
@@ -125,6 +125,7 @@ export async function checkHordeStatus() {
 export async function getStatusHorde() {
     try {
         const hordeStatus = await checkHordeStatus();
+        if (main_api !== 'koboldhorde') return;
         setOnlineStatus(hordeStatus ? t`Connected` : 'no_connection');
     } catch {
         setOnlineStatus('no_connection');
@@ -294,8 +295,12 @@ export async function getHordeModels(force) {
     const sortByWhitelisted = (a, b) => b.is_whitelisted - a.is_whitelisted;
     const sortByPopular = (a, b) => b.tags?.includes('popular') - a.tags?.includes('popular');
 
+    // A provider outage is not an empty catalogue. Preserve the selection
+    // and avoid an unhandled JSON rejection during offline startup.
+    const available = await getModels(force).catch(() => null);
+    if (!available) return;
     $('#horde_model').empty();
-    models = (await getModels(force)).sort((a, b) => {
+    models = available.sort((a, b) => {
         return sortByWhitelisted(a, b) || sortByPopular(a, b) || sortByPerformance(a, b);
     });
     for (const model of models) {

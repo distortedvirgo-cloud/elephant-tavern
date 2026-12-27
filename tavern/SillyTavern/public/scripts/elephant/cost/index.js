@@ -9,6 +9,7 @@
  * limit raises a warning once.
  */
 import { ctx, toast, log } from '../stage/helper.js';
+import { SECRET_KEYS, secret_state } from '../../secrets.js';
 
 const $ = (...a) => globalThis.jQuery(...a);
 const MODULE = 'elephant_cost';
@@ -42,11 +43,26 @@ export function fmt(usd) {
 }
 
 let lastBalance = null;
+let pendingBalance = null;
 
 /** Reads the balance and books every drop since the last read into today's spend. */
 export async function readBalance() {
+    const key = secret_state?.[SECRET_KEYS.NANOGPT];
+    if (Array.isArray(key) ? !key.length : !key) {
+        lastBalance = null;
+        return null;
+    }
+    // A hub refresh and the settle timer often coincide. Only one sample
+    // should affect daily spending, and a slow provider must not stall play.
+    pendingBalance ??= sampleBalance().finally(() => { pendingBalance = null; });
+    return pendingBalance;
+}
+
+async function sampleBalance() {
     try {
-        const res = await fetch('/api/elephant/balance', { method: 'POST', headers: ctx().getRequestHeaders() });
+        const res = await fetch('/api/elephant/balance', {
+            method: 'POST', headers: ctx().getRequestHeaders(), signal: AbortSignal.timeout(2500),
+        });
         if (!res.ok) return null;
         const { usd } = await res.json();
         if (!Number.isFinite(usd)) return null;
@@ -76,41 +92,60 @@ function checkLimit(d) {
 /** The turn being measured: balance at its start and the message it belongs to. */
 let turn = null;
 let settleTimer = null;
+let previewTimer = null;
 
-async function closeTurn(balanceNow) {
-    if (!turn || !Number.isFinite(turn.start) || !Number.isFinite(balanceNow)) return;
-    const t = turn;
-    const cost = Math.max(0, t.start - balanceNow);
+function clearTimers() {
+    clearTimeout(settleTimer);
+    clearTimeout(previewTimer);
+}
+
+function sameChat(t) {
     const c = ctx();
-    if (c.getCurrentChatId?.() !== t.chatId) return;
-    const msg = c.chat?.[t.mesId];
-    if (!msg || msg.is_user) return;
+    return t.chat === c.chat && t.chatId === c.getCurrentChatId?.();
+}
+
+function recordCost(t, balanceNow) {
+    if (!t || !Number.isFinite(t.start) || !Number.isFinite(balanceNow) || !sameChat(t)) return;
+    const msg = t.chat[t.mesId];
+    if (!msg || msg !== t.message || msg.is_user || msg.swipe_id !== t.swipe) return;
+    const cost = Number(Math.max(0, t.start - balanceNow).toFixed(6));
+    if (msg.extra?.et_cost === cost) return;
     msg.extra ??= {};
-    msg.extra.et_cost = Number(cost.toFixed(6));
+    msg.extra.et_cost = cost;
     renderCost(t.mesId);
-    c.saveChat?.();
+    ctx().saveChat?.();
 }
 
 async function onGenerationStarted(type, _opts, dryRun) {
     if (dryRun || type === 'quiet') return;
-    clearTimeout(settleTimer);
+    clearTimers();
+    const previous = turn;
+    const c = ctx();
+    const next = turn = { chat:c.chat, chatId:c.getCurrentChatId?.(), mesId:null };
     const b = await readBalance();
-    // The previous turn ends where this one starts.
-    if (turn && !turn.closed) { await closeTurn(b); turn.closed = true; }
-    turn = { start: b, chatId: ctx().getCurrentChatId?.(), mesId: null, closed: false };
+    if (turn !== next || !sameChat(next)) return;
+    recordCost(previous, b);
+    next.start = b;
 }
 
 function onReplyReady(mesId) {
-    if (!turn || turn.closed) return;
-    turn.mesId = mesId;
-    clearTimeout(settleTimer);
-    // A first figure soon, the final one after the helper calls (scene, game, memory) settle.
-    setTimeout(async () => { if (turn?.mesId === mesId && !turn.closed) await closeTurn(await readBalance()); }, 6000);
-    settleTimer = setTimeout(async () => {
-        if (turn?.mesId !== mesId || turn.closed) return;
-        await closeTurn(await readBalance());
-        turn.closed = true;
-    }, SETTLE_MS);
+    const t = turn;
+    if (!t || !sameChat(t) || !Number.isInteger(mesId) || !t.chat[mesId]) return;
+    t.mesId = mesId;
+    t.message = t.chat[mesId];
+    t.swipe = t.message.swipe_id;
+    clearTimers();
+    // A late balance sample must never settle a different reply with the same index.
+    const target = t.message;
+    const settle = async final => {
+        if (turn !== t || t.message !== target || !sameChat(t)) return;
+        const b = await readBalance();
+        if (turn !== t || t.message !== target) return;
+        recordCost(t, b);
+        if (final && Number.isFinite(b)) turn = null;
+    };
+    previewTimer = setTimeout(() => settle(false), 6000);
+    settleTimer = setTimeout(() => settle(true), SETTLE_MS);
 }
 
 // ------------------------------------------------------------------ display
@@ -164,6 +199,7 @@ export async function init() {
     globalThis.ElephantCore = { ...(globalThis.ElephantCore || {}), cost: { readBalance, summaryHtml, chatTotal, fmt } };
 
     ev.on(et.GENERATION_STARTED, onGenerationStarted);
+    ev.on(et.CHAT_CHANGED, () => { clearTimers(); turn = null; });
     document.addEventListener('elephant-reply-ready', (e) => onReplyReady(Number(e.detail?.mesId)));
     for (const e of [et.CHAT_CHANGED, et.MORE_MESSAGES_LOADED]) if (e) ev.on(e, () => setTimeout(renderAll, 50));
     for (const e of [et.CHARACTER_MESSAGE_RENDERED, et.MESSAGE_UPDATED, et.MESSAGE_SWIPED]) if (e) ev.on(e, (id) => setTimeout(() => renderCost(Number(id)), 0));
