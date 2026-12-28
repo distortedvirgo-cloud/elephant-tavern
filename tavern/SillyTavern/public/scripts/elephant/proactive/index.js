@@ -5,7 +5,7 @@
  *    state card, last messages) and tells it when the user answers;
  *  • delivers messages the server wrote while the app was closed: into the
  *    open chat directly, or as a tap-to-open toast for another chat;
- *  • the per-character settings block in «Сцена и арт».
+ *  • the per-character settings block in «Сцена и оформление».
  */
 import { ctx, log, toast, memoryState, currentCharacter, loadHelperModels } from '../stage/helper.js';
 import { getMessageTimeStamp } from '../../RossAscends-mods.js';
@@ -110,7 +110,7 @@ export async function openChat(key, chatFile) {
     await deliverInbox();
 }
 
-// ------------------------------------------------------------------ settings block («Сцена и арт»)
+// ------------------------------------------------------------------ settings block («Сцена и оформление»)
 
 async function refreshSettingsBlock() {
     const $b = $('#et_pa_block');

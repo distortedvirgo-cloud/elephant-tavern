@@ -168,7 +168,7 @@ function render(state = getArtifactState()) {
     const status = element('p', 'ea-status');
     status.setAttribute('role', 'status');
     if (busy) status.textContent = item || replacing ? 'Готовится новый предмет…' : 'Проверяю доступные предметы…';
-    else if (!state.helperAvailable) status.textContent = 'Для создания артефакта подключите служебную модель в «Сцена и арт».';
+    else if (!state.helperAvailable) status.textContent = 'Для создания артефакта подключите служебную модель в «Сцена и оформление».';
     else if (state.error) status.textContent = state.error;
     else if (state.status === 'unavailable') status.textContent = 'Сейчас в сцене нет подходящего предмета в прямом доступе.';
     if (status.textContent) panel.append(status);

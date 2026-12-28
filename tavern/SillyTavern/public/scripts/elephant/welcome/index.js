@@ -49,7 +49,7 @@ function html(name, withName) {
                     <input id="ew_image" type="text" class="text_pole" value="${DEFAULT_IMAGE_MODEL}" autocomplete="off">
                 </label>
                 <datalist id="ew_models"></datalist>
-                <small>Всё это меняется потом: «Подключение» и «Сцена и арт».</small>
+                <small>Всё это меняется потом: «Подключение» и «Сцена и оформление».</small>
             </details>
             <div class="ew-error" hidden></div>
             <button id="ew_go" class="ew-btn">Начать</button>

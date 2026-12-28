@@ -10,6 +10,7 @@ import { openPromptEditor } from '../ooc/index.js';
  *  • reply ideas: three short options for {{user}} (bold / careful / unexpected)
  *    from the helper model, as chips over the input — tap sends, hold edits.
  */
+import { secretRedactor } from '../game/story-memory.js';
 import { branchChat, createNewBookmark } from '../../bookmarks.js';
 import { ctx, callHelper, hasHelper, memoryState, haptic, log, toast } from '../stage/helper.js';
 import { canOpenArtifact, openArtifact } from '../artifact/index.js';
@@ -177,27 +178,42 @@ function ensureIdeasBar() {
     $('#leftSendForm').append('<button type="button" id="ec-quick-btn" aria-label="Действия в чате" aria-expanded="false" aria-controls="ec-quick"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>');
     $('#ec-quick-btn').on('click', () => {
         if (closeQuick()) return;
-        const actions = quickActions();
+        showQuick(false);
+    });
+    function showQuick(more) {
         const panel = document.getElementById('ec-quick');
         panel.replaceChildren();
-        for (const [id, label, icon] of actions) {
+        const actions = quickActions();
+        const top = ['scene','abilities','artifact','map'];
+        const game = actions.some(([id]) => id === 'abilities');
+        const grouped = game && actions.some(([id]) => id === 'ooc');
+        if (top.filter(key => actions.some(([id]) => id === key)).length < 3) top.push('hero');
+        const primary = top.map(key => actions.find(([id]) => id === key)).filter(Boolean);
+        const shown = !grouped ? actions : more ? actions.filter(([id]) => !top.includes(id)) : primary;
+        const entries = shown.map(([id,label,icon]) => [label,icon,() => {
+            closeQuick(true);
+            quickActions().find(([name]) => name === id)?.[3]();
+        }]);
+        if (grouped) {
+            const toggle = [more ? 'Назад' : 'Ещё', more ? 'fa-chevron-left' : 'fa-ellipsis', () => showQuick(!more)];
+            if (more) entries.unshift(toggle);
+            else entries.push(toggle);
+        }
+        for (const [label,icon,fn] of entries) {
             const button = document.createElement('button');
             button.type = 'button';
             const glyph = document.createElement('i');
             glyph.classList.add('fa-solid', icon);
             glyph.setAttribute('aria-hidden', 'true');
             button.append(glyph, label);
-            button.onclick = () => {
-                closeQuick(true);
-                const action = quickActions().find(([name]) => name === id);
-                if (action) action[3]();
-            };
+            button.onclick = fn;
             panel.append(button);
         }
         panel.hidden = false;
+        panel.scrollTop = 0;
         $('#ec-quick-btn').attr('aria-expanded', 'true');
         panel.firstElementChild?.focus({ preventScroll: true });
-    });
+    }
     document.addEventListener('pointerdown', event => {
         if (!event.target.closest('#ec-quick, #ec-quick-btn')) closeQuick();
     });
@@ -219,9 +235,8 @@ function quickActions() {
     const game = globalThis.ElephantGame;
     const state = game?.isActive() ? game.currentState() : null;
     const actions = [];
-    if (ctx().chat?.length) actions.push(['ooc', 'Редактор инструкций OOC', 'fa-pen', () => openPromptEditor()]);
     if (state && !state.enc && game.playMenu && ctx().chat?.length) {
-        const label = state.play?.window ? 'Момент для действия' : state.play?.task ? 'Мини-сцена' : 'В сцене';
+        const label = 'В сцене';
         actions.push(['scene', label, 'fa-compass', () => game.playMenu()]);
     }
     if (state) actions.push(['abilities', 'Умения', 'fa-wand-magic-sparkles', () => game.openAbilities()]);
@@ -236,7 +251,7 @@ function quickActions() {
     }
     if (S().ideas !== 'off' && ctx().chat?.length && !ctx().chat.at(-1).is_user) {
         if ($('#ec-ideas').children().length) actions.push(['hideIdeas', 'Скрыть варианты ответа', 'fa-eye-slash', clearIdeas]);
-        else actions.push(['showIdeas', 'Варианты ответа', 'fa-lightbulb', () => loadIdeas(true)]);
+        else if (!state || state.enc || !game.playMenu) actions.push(['showIdeas', 'Варианты ответа', 'fa-lightbulb', () => loadIdeas(true)]);
     }
     if (state) actions.push(['hero', 'Герой', 'fa-user', () => game.openStateSheet('hero')]);
     else actions.push(['characters', 'Персонажи', 'fa-address-book', () => {
@@ -247,6 +262,7 @@ function quickActions() {
             $('#rm_button_characters').trigger('click');
         }
     }]);
+    if (ctx().chat?.length) actions.push(['ooc', 'Инструкции OOC', 'fa-pen', () => openPromptEditor()]);
     return actions;
 }
 
@@ -261,6 +277,49 @@ function recentStory(n = 6) {
         .map(m => `${m.name}: ${visibleText(m.mes).slice(-1000)}`).join('\n\n');
 }
 
+async function requestIdeas(c,current) {
+    const ss = stageSettings();
+    const api = globalThis.ElephantGame;
+    const gameState = api?.isActive?.() ? api.currentState() : null;
+    const state = memoryState();
+    const prompt = renderPrompt('player_ideas', {
+        state: state ? 'Story state:\n<state>\n' + visibleText(state).slice(0,2000) + '\n</state>\n' : '',
+        messages:recentStory(), user:c.name1, char:c.name2,
+        game:gameState ? 'Game state: ' + api.engine.stateSummary(gameState).slice(0,700)
+            + '\nVisible opening: ' + (gameState.play?.window?.quote || 'none') : '',
+    });
+    const out = await callHelper(ss, 'You write short, vivid player options for interactive fiction. Output only JSON.', prompt, 480,
+        { json:true, requireComplete:true, task:'Варианты ответа' });
+    if (!current()) return [];
+    const m = String(out).match(/\{[\s\S]*\}/);
+    const options = m ? JSON.parse(m[0]).options : null;
+    const redact = secretRedactor(gameState);
+    const usable = (Array.isArray(options) ? options : []).filter(o =>
+        [o?.en,o?.ru].some(line => typeof line === 'string' && line.trim() && line.length <= 420)
+        && [o?.en,o?.ru].every(line => line == null || (typeof line === 'string' && (!redact || redact(line) === line) && !/^\s*\//.test(line) && line.length <= 420)));
+    if (!usable.length) throw new Error('пустой ответ');
+    return usable.slice(0,3);
+}
+
+const sceneCache = new WeakMap();
+function sceneIdeas() {
+    const c = ctx(), last = c.chat?.at(-1);
+    if (!last || last.is_user || last.is_system || S().ideas === 'off' || !hasHelper(stageSettings())) return null;
+    const chat = c.chat, chatId = c.getCurrentChatId?.(), swipe = last.swipe_id, source = last.mes;
+    const valid = () => ctx().chat === chat && ctx().getCurrentChatId?.() === chatId && chat.at(-1) === last && last.swipe_id === swipe && last.mes === source && S().ideas !== 'off';
+    return async () => {
+        if (!valid()) return [];
+        const old = sceneCache.get(last);
+        if (old?.valid()) return old.lines;
+        const lines = requestIdeas(c,valid).then(options => options.map(o => o.ru?.trim() || o.en.trim())).catch(() => {
+            if (sceneCache.get(last)?.lines === lines) sceneCache.delete(last);
+            return [];
+        });
+        sceneCache.set(last,{valid,lines});
+        return lines;
+    };
+}
+
 async function loadIdeas(force = false) {
     const c = ctx();
     const id = lastMesId();
@@ -268,33 +327,18 @@ async function loadIdeas(force = false) {
     if (!last || last.is_user || last.is_system) return;
     if (!force && $('#ec-ideas').children().length) return;
     const ss = stageSettings();
-    if (!hasHelper(ss)) { if (force) toast().info('Выберите служебную модель в «Сцена и арт»'); return; }
+    if (!hasHelper(ss)) { if (force) toast().info('Выберите служебную модель в «Сцена и оформление»'); return; }
     clearIdeas();
     const version = ideasVersion;
-    const chat = c.chat, swipe = last.swipe_id, source = last.mes;
-    const current = () => version === ideasVersion && ctx().chat === chat && chat.at(-1) === last
+    const chat = c.chat, chatId = c.getCurrentChatId?.(), swipe = last.swipe_id, source = last.mes;
+    const current = () => version === ideasVersion && ctx().chat === chat && ctx().getCurrentChatId?.() === chatId && chat.at(-1) === last
         && last.swipe_id === swipe && last.mes === source && S().ideas !== 'off';
     ensureIdeasBar();
     $('#ec-ideas').addClass('ec-show').html('<div class="ec-idea ec-loading"><i class="fa-solid fa-lightbulb fa-beat-fade"></i> Думаю над вариантами…</div>');
     try {
-        const api = globalThis.ElephantGame;
-        const gameState = api?.isActive?.() ? api.currentState() : null;
-        const state = memoryState();
-        const prompt = renderPrompt('player_ideas', {
-            state: state ? 'Story state:\n<state>\n' + visibleText(state).slice(0,2000) + '\n</state>\n' : '',
-            messages:recentStory(), user:c.name1, char:c.name2,
-            game:gameState ? 'Game state: ' + api.engine.stateSummary(gameState).slice(0,700)
-                + '\nVisible opening: ' + (gameState.play?.window?.quote || 'none') : '',
-        });
-        const out = await callHelper(ss, 'You write short, vivid player options for interactive fiction. Output only JSON.', prompt, 480,
-            { json:true, requireComplete:true, task:'Варианты ответа' });
+        const usable = await requestIdeas(c,current);
+        if (current()) sceneCache.set(last,{valid:current, lines:usable.map(o => o.ru?.trim() || o.en.trim())});
         if (!current()) return;
-        const m = String(out).match(/\{[\s\S]*\}/);
-        const options = m ? JSON.parse(m[0]).options : null;
-        const usable = (Array.isArray(options) ? options : []).filter(o =>
-            [o?.en,o?.ru].some(line => typeof line === 'string' && line.trim() && line.length <= 420)
-            && [o?.en,o?.ru].every(line => line == null || (typeof line === 'string' && !/^\s*\//.test(line) && line.length <= 420)));
-        if (!usable.length) throw new Error('пустой ответ');
         renderIdeas(usable.slice(0, 3),current);
     } catch (e) {
         if (!current()) return;
@@ -330,7 +374,7 @@ function renderIdeas(options, current) {
                 if (Math.abs(p.clientX - x0) > 8 || Math.abs(p.clientY - y0) > 8) { moved = true; clearTimeout(t); }
             })
             .on('touchend mouseup mouseleave touchcancel', () => clearTimeout(t))
-            .on('click', (e) => { if (held || moved || !current()) { e.preventDefault(); return; } useIdea(o, true); });
+            .on('click', (e) => { if (held || moved || !current()) { e.preventDefault(); return; } useIdea(o, !globalThis.ElephantGame?.isActive?.()); });
         $bar.append($b);
     }
 }
@@ -340,7 +384,8 @@ function useIdea(o, send) {
     if (!$ta.length || $ta.prop('disabled')) return;
     const draft = $ta.val() || '';
     if (draft.trim()) send = false;
-    $ta.val((draft.trim() ? draft + '\n' : '') + (o.en?.trim() || o.ru.trim())).trigger('input');
+    const line = globalThis.ElephantGame?.isActive?.() ? o.ru?.trim() || o.en.trim() : o.en?.trim() || o.ru.trim();
+    $ta.val((draft.trim() ? draft + '\n' : '') + line).trigger('input');
     clearIdeas();
     if (send) $('#send_but').trigger('click');
     else $ta.trigger('focus');
@@ -356,8 +401,8 @@ function settingsHtml() {
         <label class="et-field">Варианты ответа
             <select id="ec_ideas" class="text_pole">
                 <option value="off" ${s.ideas === 'off' ? 'selected' : ''}>Выключены</option>
-                <option value="button" ${s.ideas === 'button' ? 'selected' : ''}>Из меню действий</option>
-                <option value="auto" ${s.ideas === 'auto' ? 'selected' : ''}>Автоматически после каждого ответа (~$0.001 за раз)</option>
+                <option value="button" ${s.ideas === 'button' ? 'selected' : ''}>По запросу</option>
+                <option value="auto" ${s.ideas === 'auto' ? 'selected' : ''}>После каждого ответа</option>
             </select>
         </label>
     </div>`;
@@ -399,5 +444,5 @@ export async function init() {
         st.handleBack = () => closeQuick(true) || closeActions() || original();
         st.__ecBack = true;
     }
-    globalThis.ElephantChat = { openActions, loadIdeas };
+    globalThis.ElephantChat = { openActions, loadIdeas, sceneIdeas, suggestionsEnabled: () => S().ideas !== 'off' };
 }

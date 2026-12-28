@@ -32,7 +32,7 @@ function S() {
     return es[MODULE];
 }
 
-/** Helper settings live in «Сцена и арт» (elephant_stage). */
+/** Helper settings live in «Сцена и оформление» (elephant_stage). */
 const helperSettings = () => ctx().extensionSettings?.elephant_stage ?? {};
 
 function meta() {
@@ -248,7 +248,7 @@ export async function init() {
     $(document).on('click', '#ed_regen', async function () {
         const ch = currentCharacter();
         if (!ch || ch.group) return;
-        if (!hasHelper(helperSettings())) return toast().warning('Нужна служебная модель (выше в «Сцена и арт»)');
+        if (!hasHelper(helperSettings())) return toast().warning('Нужна служебная модель (выше в «Сцена и оформление»)');
         this.disabled = true;
         const label = this.innerHTML;
         this.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Составляю…';

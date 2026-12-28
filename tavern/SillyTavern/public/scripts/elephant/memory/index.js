@@ -16,7 +16,7 @@
  * В Elephant Tavern память — часть ядра (public/scripts/elephant/memory): её
  * запускает script.js, перехватчик вызывает ElephantCore.beforeGenerate, а без
  * выбранного профиля служебные вызовы идут через сервер (/api/elephant/complete)
- * на модели из «Сцена и арт». Исходный репозиторий расширения:
+ * на модели из «Сцена и оформление». Исходный репозиторий расширения:
  * https://github.com/distortedvirgo-cloud/SillyTavern-ElephantMemory
  */
 

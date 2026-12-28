@@ -204,10 +204,10 @@ function settingsHtml() {
     const ch = currentCharacter();
     const s = S();
     const opt = (v, label, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${label}</option>`;
-    const levels = (cur) => opt('off', 'Нет', cur) + opt('effects', 'Эффекты: настроение, погода, частицы, состояния экрана, титры, шёпот', cur) + opt('full', 'Полная: эффекты + сам рисует кадры', cur);
+    const levels = (cur) => opt('off', 'Нет', cur) + opt('effects', 'Только эффекты', cur) + opt('full', 'Эффекты и кадры', cur);
     return `<div class="et-group" id="ep_settings">
         <h4 class="et-h">⚡ Сила персонажа</h4>
-        <p class="et-note">Персонаж может управлять приложением в сильные моменты: менять настроение и погоду, перекрашивать интерфейс, пускать частицы и вспышки (огонь, лёд, выстрел, взмах клинка…), туманить и качать экран, показывать титры и крик во весь экран, глитчить и гасить экран, шептать тебе поверх истории. Стоит ~450 токенов входа на ответ (кэшируется).</p>
+        <p class="et-note">Персонаж может менять освещение и погоду, добавлять частицы, вспышки, звук и титры. В режиме «Эффекты и кадры» он также может создавать изображения. Расход — около 450 входных токенов на ответ с учётом кэширования.</p>
         ${ch && !ch.group ? `<label class="et-field">${escapeHtml(ch.name)}
             <select id="ep_level" class="text_pole">${opt('', `По умолчанию (${{ off: 'нет', effects: 'эффекты', full: 'полная' }[s.defaultLevel]})`, s.perChar[ch.key] ?? '')}${levels(s.perChar[ch.key] ?? '')}</select>
         </label>` : ''}

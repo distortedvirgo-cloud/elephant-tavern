@@ -1,5 +1,5 @@
 <div class="et-settings">
-    <h3 class="et-title">🎭 Сцена и арт</h3>
+    <h3 class="et-title">Сцена и оформление</h3>
 
     <div class="et-group">
         <h4 class="et-h">Служебная модель</h4>
@@ -10,7 +10,7 @@
                 <button class="menu_button et-icon-btn" data-et-do="helper-models" title="Обновить список"><i class="fa-solid fa-rotate"></i></button>
             </div>
         </label>
-        <label class="et-field">…или профиль Connection Manager (по умолчанию — как у Elephant Memory)
+        <label class="et-field">Профиль подключения из Elephant Memory
             <select id="et_helper_profile" class="text_pole" data-et-key="helperProfile"></select>
         </label>
         <div id="et_profile_warn" class="et-warn">Служебная модель не выбрана — сцена читается только по ключевым словам, игра судит по ключевым словам, а картинки не смогут построить промпт.</div>
@@ -19,7 +19,7 @@
     </div>
 
     <div class="et-group">
-        <h4 class="et-h">Живой интерфейс</h4>
+        <h4 class="et-h">Чат, эффекты и звук</h4>
         <label class="et-check"><input type="checkbox" data-et-key="effects"><span>Эффекты сцены: частицы, вспышки, сердечки</span></label>
         <label class="et-check"><input type="checkbox" data-et-key="separateVoices"><span>Разделять сообщения по персонажам</span></label>
         <label class="et-check"><input type="checkbox" data-et-key="storyArt"><span>Анимации реплик и графика служебной модели</span></label>
@@ -50,7 +50,7 @@
     </div>
 
     <div class="et-group">
-        <h4 class="et-h">Картинки NanoGPT</h4>
+        <h4 class="et-h">Изображения NanoGPT</h4>
         <p class="et-note">Используется ключ NanoGPT, сохранённый в «Подключении». По умолчанию — Anima (аниме-модель на тегах Danbooru: персонажей из фандомов она знает по тегам). Картинки сохраняются в галерею персонажа и прикрепляются к сообщению.</p>
         <label class="et-check"><input type="checkbox" data-et-key="images.enabled"><span>Автогенерация картинок</span></label>
 
@@ -147,7 +147,7 @@
     </div>
 
     <div class="et-group" id="et_pa_block">
-        <h4 class="et-h">📩 Пишет первым</h4>
+        <h4 class="et-h">Сообщения от персонажей</h4>
         <p class="et-note">Персонаж сам напишет тебе, пока приложение закрыто: подхватит незакрытую нить, обещание или просто соскучится. Придёт уведомление, а сообщение появится в чате.</p>
         <p class="et-note et-pa-none" style="display:none">Откройте чат с персонажем, чтобы настроить.</p>
         <div class="et-pa-body">
@@ -172,5 +172,8 @@
         </div>
     </div>
 
-    <p class="et-note">Команды: <code>/stage-pov</code>, <code>/stage-portrait</code>, <code>/stage-mood romance|auto</code>, <code>/stage-fx hit</code></p>
+    <div class="et-group">
+        <h4 class="et-h">Команды чата</h4>
+        <p class="et-note"><code>/stage-pov</code> · вид от первого лица<br><code>/stage-portrait</code> · портрет<br><code>/stage-mood romance|auto</code> · настроение<br><code>/stage-fx hit</code> · вспышка</p>
+    </div>
 </div>

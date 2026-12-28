@@ -1,3 +1,4 @@
+import { nextPuzzle, puzzleAllowed } from './flow.js';
 import { secretRedactor } from './story-memory.js';
 import { placeKey } from './place-history.js';
 
@@ -36,7 +37,23 @@ export function scenePlay(s, report, reply, objects = []) {
         const id = place && placeKey(quote).includes(placeKey(place)) ? place : '';
         play.news = [...play.news.filter(item => item.quote !== quote), { quote, place:id, until:s.turn + 6 }].slice(-6);
     }
+    play.pacing = nextPuzzle(old, s.turn);
     if (s.enc) return;
+    // A suggested line belongs to one present speaker and one visible beat.
+    const present = Object.values(s.npcs || {}).filter(n => n.present);
+    const topics = [];
+    for (const row of list(raw.topics, 6)) {
+        const name = key(text(row?.who, 100));
+        const quote = evidence(row?.quote);
+        const line = text(row?.line, 145);
+        const matches = present.filter(n => key(n.name) === name);
+        const person = matches[0];
+        if (!name || matches.length !== 1 || person.court?.pause || !quote || !safe(line)
+            || !key(line) || /^[/!]/.test(line) || topics.some(t => key(t.line) === key(line))) continue;
+        if (present.length > 1 && !(' ' + key(quote) + ' ').includes(' ' + name + ' ')) continue;
+        if (topics.filter(t => t.who === person.name).length < 2) topics.push({ who:person.name, line, quote });
+    }
+    if (topics.length) play.topics = topics;
     const removed = new Set();
     for (const change of list(raw.props, 4)) {
         const name = key(text(change?.name));
@@ -65,7 +82,7 @@ export function scenePlay(s, report, reply, objects = []) {
     const task = raw.task;
     const title = text(task?.title, 48);
     const steps = list(task?.steps, 5).map(a => text(a, 42)).filter(Boolean);
-    if (title && safe(title) && steps.every(safe) && evidence(task?.quote) && typeof task.kind === 'string' && Object.hasOwn(games, task.kind) && new Set(steps).size === steps.length && steps.length >= 3) {
+    if (title && puzzleAllowed(play.pacing, task?.kind, s.turn) && safe(title) && steps.every(safe) && evidence(task?.quote) && typeof task.kind === 'string' && Object.hasOwn(games, task.kind) && new Set(steps).size === steps.length && steps.length >= 3) {
         play.task = { title, quote:task.quote, kind:task.kind, steps, accent:accent(task.accent) };
         if (['search','room','chat'].includes(task.kind)) {
             play.task.excerpts = steps.map((step,i) => {
@@ -90,9 +107,12 @@ export function playContext(s) {
 export function resolveTask(task, order) {
     if (!Array.isArray(task?.steps) || task.steps.length < 3 || task.steps.length > 5) return null;
     if (task.kind === 'cards') {
-        if (!Array.isArray(order) || order.length !== 2 || !order.every(Number.isInteger)
+        if (!Array.isArray(order) || ![1,2].includes(order.length) || !order.every(Number.isInteger)
             || order[0] < 0 || order[0] >= task.steps.length || order[1] < 0 || order[1] > 2) return null;
-        const action = task.title + ' — ' + task.steps[order[0]] + ', риск ' + ['малый','средний','высокий'][order[1]];
+        const move = task.title + ' — ' + task.steps[order[0]];
+        if (order.length === 1) return { action:move, draft:'*' + move + '.*', draw:true };
+        // Already prepared drafts in older saves included a narrative stake.
+        const action = move + ', риск ' + ['малый','средний','высокий'][order[1]];
         return { action, draft:'*' + action + '.*', risk:order[1] };
     }
     if (!['mix','terminal','ritual'].includes(task.kind) || !Array.isArray(order) || order.length !== task.steps.length || new Set(order).size !== order.length
@@ -106,13 +126,14 @@ export function commitTask(state, message, random = Math.random) {
     const play = state.play;
     const result = resolveTask(play?.task, play?.order);
     if (!result || play.turn !== state.turn || message.trim() !== result.draft || state.enc) return false;
-    if (result.risk != null) {
+    if (result.draw || result.risk != null) {
         // Draw only at send time. No stake is debited or credited from prose.
         const draw = () => Math.min(13, 1 + Math.floor(random() * 13));
         const player = draw(), rival = draw();
-        play.result = { action:result.action, player, rival, risk:result.risk,
+        play.result = { action:result.action, player, rival, ...(result.risk != null ? { risk:result.risk } : {}),
             outcome:player === rival ? 'tie' : player > rival ? 'win' : 'loss' };
     } else play.result = { action:result.action, sequenceCorrect:result.success };
+    play.result.kind = play.task.kind;
     delete play.task;
     delete play.order;
     return true;
@@ -122,17 +143,20 @@ export function recall(n) {
     return [...new Set([...(n.deeds || []), ...(n.diary || []).map(d => d.ru || d.en)].filter(Boolean))].reverse().slice(0, 20);
 }
 
-export function approaches(n) {
-    const choices = [
-        ['Выслушать', '«' + n.name + ', что для тебя сейчас важно?»'],
-        ['Предложить помощь', '«' + n.name + ', чем я могу помочь?»'],
-    ];
-    if (n.court?.pause) return [['Дать пространство', 'Принимаю ответ и меняю тему.'], choices[1]];
-    if (n.court?.concern) choices.push(['Обсудить сомнение', 'Вспоминаю слова «' + n.court.concern + '» и спрашиваю, как можно учесть это.']);
-    if (n.trust >= 12) choices.push(['Встретиться вдвоём', '«' + n.name + ', хочешь как-нибудь встретиться вдвоём? Где тебе было бы удобно?»']);
-    if (n.affection >= 10) choices.push(['Рассказать о чувствах', '«' + n.name + ', ты мне нравишься. А что чувствуешь ты?»']);
-    if (n.court?.mutual) choices.push(['Обсудить следующий шаг', '«' + n.name + ', чего тебе сейчас хочется? На чём остановимся?»']);
-    return choices;
+export function approaches(n, play = {}) {
+    if (n.court?.pause) return [['Сменить тему', 'Принимаю ответ и меняю тему.']];
+    return (play.topics || []).filter(t => t.who === n.name).slice(0, 2).map(t => [t.line, t.line]);
+}
+
+export function relevantMemory(memories, context) {
+    const words = s => new Set(key(s).split(' ').filter(w => w.length >= 5).map(w => w.slice(0, 5)));
+    const terms = words(context);
+    let score = 0, match = '';
+    for (const memory of memories) {
+        const count = [...words(memory)].filter(w => terms.has(w)).length;
+        if (count > score) { score = count; match = memory; }
+    }
+    return match;
 }
 
 // One evidenced response per person per turn. A refusal needs a new, unsolicited invitation.

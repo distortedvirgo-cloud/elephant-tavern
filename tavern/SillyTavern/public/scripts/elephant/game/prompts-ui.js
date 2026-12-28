@@ -53,7 +53,7 @@ function listHtml() {
             <b>✨ Изменить словами</b>
             <textarea id="egp_ask" class="text_pole" rows="3" placeholder="Например: «пусть судья реже просит броски, а в магазине будет больше зелий»">${esc(view.ask || '')}</textarea>
             <button class="eg-btn" id="egp_go" ${D.hasHelper(D.stageSettings()) ? '' : 'disabled'}>Изменить через ИИ</button>
-            ${D.hasHelper(D.stageSettings()) ? '<small class="eg-muted">Служебная модель сама найдёт нужные промпты и покажет правки перед сохранением.</small>' : '<small class="eg-warn">Нужна служебная модель (Сцена и арт → служебная модель).</small>'}
+            ${D.hasHelper(D.stageSettings()) ? '<small class="eg-muted">Служебная модель сама найдёт нужные промпты и покажет правки перед сохранением.</small>' : '<small class="eg-warn">Нужна служебная модель (Сцена и оформление → служебная модель).</small>'}
         </div>
         ${groups}
         <label class="eg-check-opt eg2-all"><input type="checkbox" id="egp_all" ${s.promptsAll ? 'checked' : ''}><span><b>Править и формат ответа</b><br><small>Для опытных: формат — это JSON, который игра разбирает. Если его испортить, часть игры перестанет работать (сброс всё вернёт).</small></span></label>

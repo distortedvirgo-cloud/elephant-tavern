@@ -1,3 +1,4 @@
+import { worthRefereeing, needsCard, bypass } from './flow.js';
 import { calendar, scenePlay, commitTask } from './interaction.js';
 import { openPlay, tuneSpell } from './interaction-ui.js';
 import { hashText as replyHash } from '../memory/translate.js';
@@ -43,7 +44,8 @@ const pendingReports = new WeakMap();
 const isOutOfCharacter = text => /^\s*(?:(?:[([]\s*)?(?:ooc|вне роли)\s*(?:[\])]|[:：\-–—])|\(\()/iu.test(text ?? '');
 
 const DEFAULTS = {
-    checkCard: true,     // show the card and wait for the tap; off = roll automatically
+    checkCard: true,     // pause for risky or consequential rolls
+    manualChecks: false, // pause even on controlled rolls
     hideTracker: true,   // hide the preset's "[ 🕐 … ]" line — the HUD shows it
     juice: true,
     encMin: false,       // encounter panel collapsed to one row
@@ -303,8 +305,13 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             }
             return;
         }
-        let verdict = null;
-        if (!solved && E.status.blockOf(before) !== 'act' && worthRefereeing(text)) {
+        const alternative = bypass(before.play?.task);
+        const able = E.status.blockOf(before) !== 'act';
+        const chosen = able && alternative && before.play.turn === before.turn &&
+            [text, userMsg.extra?.display_text?.trim?.()].includes(alternative.draft);
+        let verdict = chosen ? alternative.verdict : null;
+        if (chosen) before.play.used = true;
+        if (!chosen && !solved && able && worthRefereeing(text, before)) {
             setHudBusy(true);
             verdict = await referee(before, narration, text, artifactForReferee(ui));
             setHudBusy(false);
@@ -318,7 +325,7 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
 
-        const choice = S().checkCard ? await showCheckCard(before, verdict) : { roll: true, push: false };
+        const choice = needsCard(S(), verdict) ? await showCheckCard(before, verdict) : { roll: true, push: false };
         if (staleTurn()) { abort(true); return; }
         if (choice.cancel) {
             writeSnapshot(ui, { checked: false });
@@ -382,33 +389,6 @@ function heuristicReferee(action) {
         if (re.test(t)) return { check: true, skill, action_en: 'act', label_ru: 'Рискованное действие', position: 'risky', effect: 'standard', dc: 8, threat: '' };
     }
     return null;
-}
-
-// Risk words distinguish a consequential question from ordinary dialogue.
-const RISKY = [
-    'attack', 'strike', 'hit', 'punch', 'kick', 'stab', 'shoot', 'fight', 'parry', 'dodge', 'block', 'grab', 'tackle', 'wrestle', 'throw',
-    'sneak', 'hide', 'steal', 'pickpocket', 'lockpick', 'pick the lock', 'climb', 'jump', 'leap', 'run', 'chase', 'escape', 'flee', 'swim',
-    'lie', 'bluff', 'deceive', 'trick', 'persuade', 'convince', 'intimidate', 'threaten', 'seduce', 'bribe', 'negotiate', 'haggle', 'beg',
-    'search', 'investigate', 'examine', 'track', 'listen', 'spot', 'notice', 'decipher', 'hack', 'repair', 'force', 'break', 'smash', 'pry',
-    'resist', 'endure', 'cast', 'spell', 'heal', 'aim', 'try to', 'attempt', 'carefully', 'quietly', 'quickly',
-    'атак', 'удар', 'бью', 'бить', 'пинаю', 'стреля', 'дерусь', 'уклоня', 'парир', 'хватаю', 'бросаю', 'крад', 'краду', 'прячусь', 'украд',
-    'взлом', 'вскры', 'лезу', 'карабк', 'прыга', 'прыгну', 'бегу', 'убега', 'сбега', 'плыв', 'вру', 'лгу', 'обман', 'блеф', 'убежда', 'уговар',
-    'угрожа', 'запуга', 'соблаз', 'подкуп', 'торгу', 'обыск', 'ищу', 'осматрива', 'изуча', 'прислушив', 'выслежива', 'чиню', 'ломаю', 'выбива',
-    'сопротивл', 'терплю', 'колду', 'заклин', 'целюсь', 'пытаюсь', 'попробую', 'осторожно', 'тихо', 'быстро',
-    'flirt', 'tempt', 'charm', 'refuse', 'see through', 'disguise', 'recognize', 'pretend', 'overpower', 'pin',
-    'флирт', 'очаров', 'не поддаюсь', 'отказыва', 'вижу насквозь', 'маскир', 'узнаю', 'притворя', 'прижимаю', 'одолеть', 'вырыва',
-];
-
-function worthRefereeing(text) {
-    if (!text || /^(?:\(\(|\[ooc|ooc:)/i.test(text)) return false;
-    if (/^(?:yes|no|okay|ok|thanks|hello|hi|да|нет|ладно|хорошо|спасибо|привет)[.!]?$/iu.test(text)) return false;
-    const dialogue = /^["«“][^"»”\n]+["»”][.!?]?$/u.test(text) || /^[^.!?*\n]+\?$/u.test(text);
-    if (dialogue) {
-        const spoken = text.toLowerCase();
-        return RISKY.some(word => spoken.includes(word));
-    }
-    // An unformatted action can still be risky. Let the referee read it in context.
-    return true;
 }
 
 // ------------------------------------------------------------------ after the reply: extractor
@@ -1204,7 +1184,7 @@ function ensureHud() {
             </div>
             <div class="eg-hud-row eg-hud-stats">
                 <span class="eg-harm"></span><button type="button" class="eg-stress" aria-label="Умения" title="Умения"></button>
-                <button type="button" class="eg-play-open" aria-label="В сцене" title="В сцене">◇</button><span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy"></span>
+                <button type="button" class="eg-play-open" aria-label="В сцене" title="В сцене"><i class="fa-solid fa-compass" aria-hidden="true"></i></button><span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy"></span>
             </div>
         </div>`);
     $('#chat').before(hud);
@@ -1216,19 +1196,26 @@ function ensureHud() {
 const WEATHER_ICON = { clear: '☀️', rain: '🌧️', storm: '⛈️', snow: '❄️', fog: '🌫️', ash: '🌋' };
 
 function playMenu(name) {
-    if (!isActive() || isGenerating()) return;
+    if (!isActive()) return;
     const chat = ctx().chat;
     const idx = chat.length - 1;
-    if (idx < 0 || pendingReports.has(chat[idx])) return toast().info('Дождись разбора хода.');
+    if (idx < 0 || !chat[idx]) return;
+    if (isGenerating()) { toastEnc('Сцена обновится после ответа', 'info'); return; }
+    const pending = chat[idx].extra?.elephant_game?.replyStamp === replyHash(chat[idx].mes) ? null : pendingReports.get(chat[idx]);
+    const waiting = !!pending;
     const guard = branchGuard(idx);
     const state = currentState();
     const person = name && E.resolveNpc(state, name);
     const original = turnStamp(state);
-    const current = () => guard() && ctx().chat.length === idx + 1 && turnStamp(currentState()) === original && !isGenerating();
+    const current = () => guard() && ctx().chat.length === idx + 1 && (waiting || turnStamp(currentState()) === original && !isGenerating());
     const direction = chat[idx].extra?.elephant_game?.direction;
     const valid = direction && direction.hash === replyHash(chat[idx].mes) && stageSettings().sceneObjects !== false;
     closeEgSheets();
-    openPlay(state, {
+    const service = globalThis.ElephantChat;
+    const modal = openPlay(state, {
+        waiting, context:visibleText(chat[idx].mes || ''),
+        topics:service?.suggestionsEnabled?.() !== false,
+        suggest:state.enc ? null : service?.sceneIdeas?.(),
         current, rememberObjects:stageSettings().sceneObjects !== false, objects:valid ? cleanDirection(direction, chat[idx].mes)?.objects || [] : [],
         magic:openAbilities, map:canOpenMap(state) ? () => openStateSheet('map') : null,
         save(order) {
@@ -1239,6 +1226,9 @@ function playMenu(name) {
             return true;
         },
     }, person);
+    if (pending) pending.then(() => setTimeout(() => {
+        if (modal.open && current() && !isGenerating() && chat[idx].extra?.elephant_game?.state) playMenu(name);
+    }, 0));
 }
 
 function clockProgress(c) {
@@ -1299,8 +1289,8 @@ function renderHud(state = currentState()) {
     const $h = $('#eg-hud');
     const live = state.play;
     const due = calendar(state)[0]?.minutes <= 30;
-    $h.find('.eg-play-open').toggle(!state.enc).attr('data-live', String(Boolean(live?.window || live?.task || live?.tell || due || live?.news?.length)))
-        .text(live?.window ? '⚡' : live?.task ? '✦' : live?.tell ? '◎' : due ? '◷' : live?.news?.length ? '✉' : '◇');
+    $h.find('.eg-play-open').toggle(!state.enc)
+        .attr('data-live', String(Boolean(live?.window || live?.task || due)));
     $h.find('.eg-time').text(E.timeRu(state.time));
     $h.find('.eg-loc').text(state.location || '—');
     $h.find('.eg-weather').text(WEATHER_ICON[state.weather] || '');
@@ -1379,9 +1369,12 @@ function showCheckCard(state, v) {
         const bonus = () => (push ? 2 : channel ? 3 : 0) + (item ? setup.item.bonus : 0);
         let rerollLeft = setup.reroll;
         const $card = $('#eg-check');
+        const redact = secretRedactor(state);
+        const stakes = [v.stakes_ru, v.threat].find(t => typeof t === 'string' && t.trim() && t.length <= 120 && (!redact || redact(t) === t));
         const nDice = adv ? 3 : 2;
 
         const render = () => {
+            const expanded = $card.find('.eg-math').prop('open') && $card.hasClass('eg-open');
             const mod = baseMod + bonus();
             const o = E.odds(mod, dc, pos, { adv, lucky });
             const pct = Math.round(o.atLeastSuccess * 100);
@@ -1393,6 +1386,8 @@ function showCheckCard(state, v) {
                     <div class="eg-skill"><span class="eg-skill-ico">${E.SKILLS[skill].icon}</span><div><b>${E.SKILLS[skill].ru.toUpperCase()} ${mod >= 0 ? '+' : ''}${mod}</b></div></div>
                     <div class="eg-odds"><b>${pct}%</b><small>успех</small></div>
                 </div>
+                ${stakes ? `<p class="eg-stakes">${escapeHtml(stakes)}</p>` : ''}
+                <details class="eg-math" ${expanded ? 'open' : ''}><summary>Как рассчитан шанс</summary>
                 <div class="eg-badges">
                     <span class="eg-badge eg-pos-${pos}">${E.POSITIONS[pos].ru}</span>
                     <span class="eg-badge">Сложность ${dc}</span>
@@ -1401,8 +1396,7 @@ function showCheckCard(state, v) {
                     ${(() => { const g = E.gearFor(state, skill, { passiveOnly:true }); return g ? `<span class="eg-badge eg-badge-perk">🎒 ${escapeHtml(g.name)} +${g.bonus}</span>` : ''; })()}
                     ${bond.why.map(w => `<span class="eg-badge eg-badge-bond">💞 ${escapeHtml(w)}</span>`).join('')}${cond.why.map(w => `<span class="eg-badge eg-badge-cond">⛓ ${escapeHtml(w)}</span>`).join('')}${cond.frees ? '<span class="eg-badge eg-badge-cond">🔓 успех освободит</span>' : ''}
                     <span class="eg-badge">${E.OUTCOMES.near.ru} · ${nearPct}%</span>
-                    ${v.threat ? `<span class="eg-badge eg-badge-threat">⏳ ${escapeHtml(v.threat)}</span>` : ''}
-                </div>
+                </div></details>
                 <div class="eg-bar"><i style="width:${pct}%"></i><i class="eg-bar-near" style="width:${nearPct}%"></i></div>
                 <div class="eg-dice"><span class="eg-dice-set">${diceTray(nDice)}</span><div class="eg-roll-result"></div></div>
                 <div class="eg-actions">
@@ -1411,7 +1405,7 @@ function showCheckCard(state, v) {
                 </div>
                 ${setup.item || setup.magic ? `<div class="eg-actions">
                     ${setup.item ? `<button aria-pressed="${Boolean(item)}" class="eg-btn eg-btn-item ${item ? 'eg-on' : ''}">${escapeHtml(setup.item.name)}<small>Потратить 1 · +${setup.item.bonus}</small></button>` : ''}
-                    ${setup.magic ? `<button aria-pressed="${channel}" class="eg-btn eg-btn-channel ${channel ? 'eg-on' : ''}">✦ Усилить · +3 за 2 ⚡</button>` : ''}
+                    ${setup.magic ? `<button aria-pressed="${channel}" class="eg-btn eg-btn-channel ${channel ? 'eg-on' : ''}">✦ Усилить <small>+3 · −2 силы</small></button>` : ''}
                 </div>` : ''}
                 <button class="eg-link eg-btn-cancel">Отменить ход</button>`);
         };
@@ -1431,6 +1425,7 @@ function showCheckCard(state, v) {
             globalThis.ElephantStage?.sound?.play('dice');
             await landDice($card[0], dice, gameMotion());
             if (S().juice) haptic('hit');
+            const expanded = $card.find('.eg-math').prop('open') && $card.hasClass('eg-open');
             const mod = baseMod + bonus();
             const outcome = E.classifyDice(dice, mod, dc, pos, { lucky });
             const o = E.OUTCOMES[outcome];
@@ -1445,7 +1440,7 @@ function showCheckCard(state, v) {
                 $card.find('.eg-btn-accept').one('click', finish);
                 return;
             }
-            setTimeout(finish, 1500);
+            setTimeout(finish, gameMotion() ? 850 : 250);
         };
         $card.off('click').on('click', '.eg-btn-push', () => { if (rolling) return; push = !push; channel = false; render(); haptic('tick'); })
             .on('click', '.eg-btn-item', () => { if (!rolling) { item = item ? null : setup.item.name; render(); } })
@@ -1970,6 +1965,15 @@ function openStateSheet(tab = 'hero') {
             globalThis.ElephantStage && document.body.classList.remove('eg-active');
         });
     openEgSheet('eg-state');
+    // scrollIntoView also scrolls the page while the bottom sheet is entering.
+    const activeTab = document.querySelector('#eg-state .eg-tab.eg-on');
+    if (activeTab) {
+        const strip = activeTab.parentElement;
+        const bounds = strip.getBoundingClientRect();
+        const active = activeTab.getBoundingClientRect();
+        if (active.left < bounds.left) strip.scrollLeft += active.left - bounds.left - 6;
+        else if (active.right > bounds.right) strip.scrollLeft += active.right - bounds.right + 6;
+    }
 }
 
 // ------------------------------------------------------------------ UI: character card (eroge-style)
@@ -2097,7 +2101,9 @@ function cardHtml(state, name) {
         ${act ? `<div class="eg-now">🕐 Сейчас по распорядку: <b>${escapeHtml(act.doing_ru || act.doing_en)}</b>${act.where_ru ? ` · ${escapeHtml(act.where_ru)}` : ''} <small>до ${act.to}</small></div>` : ''}
         ${knows.length ? `<div class="eg-knows">💔 Знает про тебя и: ${knows.map(([key, st]) => `<b>${escapeHtml(state.npcs[key].name)}</b> (${E.STAGES[st].ru.toLowerCase()})`).join(', ')}</div>` : ''}
         <div data-status-details="${escapeHtml(n.name)}">${statusPanel(statusHolder(state, n.name))}</div>
-        <h4 class="eg-h eg-h-love">Отношения</h4>
+        ${raw ? `<button class="eg-btn eg-btn-soft" data-talk>${n.present && !state.enc ? 'Разговор' : 'Воспоминания'}</button>` : ''}
+        <p class="eg-relationship">${n.court?.pause ? 'Сейчас лучше дать время.' : n.court?.concern ? '«' + escapeHtml(n.court.concern) + '»' : n.court?.mutual ? 'Интерес взаимный.' : escapeHtml(n.feel?.ru || E.loveStatus(n))}</p>
+        <details class="eg-facts"><summary>Подробнее об отношениях</summary>
         <div class="eg2-sec eg3-pad">
             ${bar('Доверие', '🛡', n.trust, { min: -100, cls: 'eg-c-trust' })}
             ${bar('Привязанность', '💞', n.affection, { cls: 'eg-c-aff' })}
@@ -2121,16 +2127,18 @@ function cardHtml(state, name) {
         ${scope !== 'you' && n.other.partners.length ? `<div class="eg3-row"><small>Кто в истории</small><div class="eg-chips">${chips(n.other.partners, '')}</div></div>` : ''}
         ${scope === 'you' && firsts ? `<h4 class="eg-h">📖 Первые разы</h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${firsts}</div></div>` : ''}
         ${scope === 'you' && n.scenes ? `<p class="eg-muted eg-small">Сцен-мини-игр: ${n.scenes} · лучшая оценка: ${'★'.repeat(n.bestStars || 0)}${'☆'.repeat(3 - (n.bestStars || 0))}</p>` : ''}
-        <h4 class="eg-h">💡 Что ты о ней знаешь</h4>
-        ${tastes ? `<div class="eg2-sec eg2-sec-list eg3-pad">${tastes}</div>` : '<p class="eg-muted eg-small">Пока ничего: вкусы, чувствительные места и границы открываются по ходу истории.</p>'}
+        </details>
+        ${tastes ? `<h4 class="eg-h">Знакомство</h4><div class="eg2-sec eg2-sec-list eg3-pad">${tastes}</div>` : ''}
+        ${n.meets?.length || n.deeds?.length || n.diary?.length ? '<details class="eg-facts"><summary>Встречи и воспоминания</summary>' : ''}
         ${n.meets?.length ? `<h4 class="eg-h">🗓 Встречи <small class="eg-muted">${n.meetCount || n.meets.length}</small></h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${n.meets.slice(-8).reverse().map(m => `<div class="eg-tl-row"><span>📍</span><div><b>${escapeHtml(m.place || 'где-то')}</b><small>${fmt(m.time)} · ${agoRu(m.time, state.time)}</small></div></div>`).join('')}</div></div>` : ''}
-        <button class="eg-btn eg-btn-soft" data-talk>Разговор и воспоминания · ${n.court?.moments?.length || 0}</button>
         ${n.deeds?.length ? `<h4 class="eg-h">Что помнит персонаж</h4><ul class="eg-deeds">${n.deeds.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>` : ''}
         ${n.diary?.length ? `<h4 class="eg-h">📔 Дневник отношений</h4><div class="eg2-sec eg3-pad"><div class="eg-tl">${n.diary.slice().reverse().map(d => `<div class="eg-tl-row"><span>•</span><div><b>${escapeHtml(d.ru)}</b><small>${fmt(d.time)}</small></div></div>`).join('')}</div></div>` : ''}
+        ${n.meets?.length || n.deeds?.length || n.diary?.length ? '</details>' : ''}
         ${n.plan?.known && !n.plan.completedAt ? `<h4 class="eg-h">Что планирует персонаж</h4><div class="eg2-sec eg3-pad"><b>${escapeHtml(n.plan.goal)}</b><div>${escapeHtml(n.plan.step)}</div>${n.plan.dueAt ? `<small>План на ${escapeHtml(E.timeRu(n.plan.dueAt))}</small>` : ''}</div>` : ''}
         ${Array.isArray(n.schedule) && n.schedule.length ? `<h4 class="eg-h">🗓 Распорядок</h4><div class="eg2-sec eg3-pad"><div class="eg-sched">${n.schedule.map(e => `<div><span>${e.from}–${e.to}</span><b>${escapeHtml(e.doing_ru || e.doing_en)}</b><small>${escapeHtml(e.where_ru)}${e.days !== 'all' ? ` · ${e.days === 'weekdays' ? 'будни' : 'выходные'}` : ''}</small></div>`).join('')}</div></div>` : ''}
-        ${raw && others.length ? `<details class="eg2-fmt eg3-merge"><summary>Это дубль другого персонажа?</summary><div class="eg3-merge-body"><small class="eg-muted">Выбери, с кем объединить запись: отношения, счётчики и дневник сложатся в одну карточку.</small><div class="eg-chips">${others.map(o => `<button class="eg-chip" data-merge="${escapeHtml(o.name)}">${escapeHtml(o.name)}</button>`).join('')}</div></div></details>` : ''}
-        ${raw ? `<details class="eg2-fmt eg3-merge eg-fix"><summary>✏️ Исправить счётчики</summary><div class="eg3-merge-body">
+        ${raw ? '<details class="eg-facts"><summary>Управление записью</summary>' : ''}
+        ${raw && others.length ? `<details class="eg2-fmt eg3-merge"><summary>Объединить дубликаты</summary><div class="eg3-merge-body"><small class="eg-muted">Выбери, с кем объединить запись: отношения, счётчики и дневник сложатся в одну карточку.</small><div class="eg-chips">${others.map(o => `<button class="eg-chip" data-merge="${escapeHtml(o.name)}">${escapeHtml(o.name)}</button>`).join('')}</div></div></details>` : ''}
+        ${raw ? `<details class="eg2-fmt eg3-merge eg-fix"><summary>Исправить счётчики</summary><div class="eg3-merge-body">
             <small class="eg-muted">Если учёт ошибся — поправь числа вручную. Сохраняется в текущее сообщение.</small>
             <div class="eg-fix-grid"><span></span><b>с тобой</b><b>с другими</b>
                 ${E.ACTS.map(a => `<span>${a.icon} ${a.ru}</span><input type="number" min="0" max="999" data-fix="you.${a.id}" value="${n.counts[a.id] || 0}"><input type="number" min="0" max="999" data-fix="oth.${a.id}" value="${n.other.counts[a.id] || 0}">`).join('')}
@@ -2140,8 +2148,9 @@ function cardHtml(state, name) {
                 <span>🛡 с защитой / без</span><input type="number" min="0" max="999" data-fix="protected" value="${n.protected}"><input type="number" min="0" max="999" data-fix="unprotected" value="${n.unprotected}">
                 <span>Партнёров до истории</span><input type="number" min="-1" max="999" data-fix="past" value="${n.other.past ?? -1}"><span class="eg-muted eg-small">−1 = неизвестно</span>
             </div>
-            <div class="eg-fix-row"><button class="menu_button" data-fix-save="1"><i class="fa-solid fa-check"></i> Сохранить</button><button class="menu_button" data-fix-jealous="1">${E.isJealous(n, state) ? '🕊 Снять ревность' : ''}</button></div>
+            <div class="eg-fix-row"><button class="menu_button" data-fix-save="1"><i class="fa-solid fa-check"></i> Сохранить</button><button class="menu_button" data-fix-jealous="1" ${E.isJealous(n, state) ? '' : 'hidden'}>${E.isJealous(n, state) ? '🕊 Снять ревность' : ''}</button></div>
         </div></details>` : ''}
+        ${raw ? '</details>' : ''}
         ${isMain ? '<button class="menu_button eg-card-edit" data-card-edit="1"><i class="fa-solid fa-pen"></i> Карточка персонажа</button>' : ''}`;
 }
 
@@ -2152,7 +2161,11 @@ export function openCard(name) {
     const $b = $('#eg-card .eg-sheet-body');
     const paintCard = (keepScroll = false) => {
         const top = $b.scrollTop();
+        const opened = new Set(keepScroll ? $b.find('details[open] > summary').toArray().map(el => el.textContent) : []);
         $b.html(`<div class="eg2-head eg3-head"><button class="eg2-x" data-card-back aria-label="Назад">${glyph("back")}</button><span class="eg-muted">Карточка персонажа</span></div>` + cardHtml(currentState(), who));
+        for (const summary of $b.find('details > summary').toArray()) {
+            if (opened.has(summary.textContent)) summary.parentElement.open = true;
+        }
         $b.scrollTop(keepScroll ? top : 0);
     };
     paintCard();
@@ -2486,10 +2499,14 @@ function openSetup(editing = false) {
             <label class="eg-check-opt"><input type="checkbox" id="eg_auto" ${S().autoStart ? 'checked' : ''}><span><b>Игра сама включается в новых чатах</b><br><small>Дата, место и деньги подбираются по карточке, навыки можно распределить позже.</small></span></label>
             <button class="eg2-fbtn eg2-fbtn-wide" data-act="prompts"><i class="fa-solid fa-file-pen"></i><span>Промпты игры<small>посмотреть и изменить инструкции для моделей</small></span></button>
             <h4 class="eg-h">Интерфейс</h4>
-            <label class="eg-check-opt"><input type="checkbox" id="eg_card" ${S().checkCard ? 'checked' : ''}><span>Карточка проверки с шансами (иначе бросок автоматически)</span></label>
+            <label class="eg-check-opt">Броски<select class="text_pole" id="eg_card">
+                <option value="smart" ${S().checkCard && !S().manualChecks ? 'selected' : ''}>Вручную при риске</option>
+                <option value="manual" ${S().checkCard && S().manualChecks ? 'selected' : ''}>Всегда вручную</option>
+                <option value="auto" ${!S().checkCard ? 'selected' : ''}>Автоматически</option>
+            </select></label>
             <label class="eg-check-opt"><input type="checkbox" id="eg_tracker" ${S().hideTracker ? 'checked' : ''}><span>Прятать строку трекера [🕐 | 📍 | 🌤] — её показывает HUD</span></label>
             <label class="eg-check-opt"><input type="checkbox" id="eg_juice" ${S().juice ? 'checked' : ''}><span>Эффекты: вибрация, вспышки, баннеры</span></label>
-            ${hasHelper(stageSettings()) ? '' : '<p class="eg-warn">Служебная модель не выбрана (Сцена и арт / Elephant Memory) — судья работает по ключевым словам, а отношения и цели не отслеживаются.</p>'}
+            ${hasHelper(stageSettings()) ? '' : '<p class="eg-warn">Служебная модель не выбрана (Сцена и оформление / Elephant Memory) — судья работает по ключевым словам, а отношения и цели не отслеживаются.</p>'}
             <button class="eg-btn eg-btn-roll eg-wide" id="eg_start" ${guessing ? 'disabled' : ''}>${editing ? 'Сохранить' : 'Начать игру'}</button>`);
     };
     const runGuess = async (force = false) => {
@@ -2530,7 +2547,8 @@ function openSetup(editing = false) {
         .on('click', '#eg_start', async () => {
         draft.eroge = $('#eg_eroge').prop('checked');
         const s = S();
-        s.checkCard = $('#eg_card').prop('checked');
+        s.checkCard = $('#eg_card').val() !== 'auto';
+        s.manualChecks = $('#eg_card').val() === 'manual';
         s.hideTracker = $('#eg_tracker').prop('checked');
         s.juice = $('#eg_juice').prop('checked');
         s.autoStart = $('#eg_auto').prop('checked');
@@ -2653,7 +2671,7 @@ function patchBack() {
     const original = st.handleBack;
     st.handleBack = () => {
         const activePlay = document.querySelector('dialog.eg-play[open]');
-        if (activePlay) { activePlay.close(); return true; }
+        if (activePlay) { activePlay.stepBack(); return true; }
         if ($('#eg-check').hasClass('eg-open')) return true; // the roll must be answered
         if (closeEgSheets()) return true;
         return original();

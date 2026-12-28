@@ -186,8 +186,8 @@ const SECTIONS = [
     { id: 'lore', icon: 'fa-book-atlas', label: 'Лорбуки', drawer: '#WI-SP-button' },
     { id: 'persona', icon: 'fa-face-smile', label: 'Персона', drawer: '#persona-management-button' },
     { id: 'memory', icon: 'fa-brain', label: 'Память', action: () => openMemory() },
-    { id: 'scene', icon: 'fa-clapperboard', label: 'Сцена', action: () => openSheet('scene') },
-    { id: 'stage', icon: 'fa-wand-magic-sparkles', label: 'Настройки сцены и арта', action: () => openStageSettings() },
+    { id: 'scene', icon: 'fa-clapperboard', label: 'Кадр и фон', action: () => openSheet('scene') },
+    { id: 'stage', icon: 'fa-wand-magic-sparkles', label: 'Сцена и оформление', action: () => openStageSettings() },
     { id: 'bg', icon: 'fa-panorama', label: 'Фоны', drawer: '#backgrounds-button' },
     { id: 'ext', icon: 'fa-cubes', label: 'Расширения', drawer: '#extensions-settings-button' },
     { id: 'ui', icon: 'fa-palette', label: 'Интерфейс', drawer: '#user-settings-button' },
@@ -200,7 +200,7 @@ function menuHeading(title) {
 }
 
 function buildHub() {
-    const destinations = ['chars', 'lore', 'persona', 'memory', 'scene', 'bg'];
+    const destinations = ['chars', 'persona', 'memory', 'scene', 'stage', 'lore'];
     const sections = SECTIONS.filter(s => !s.appOnly || inApp());
     const tile = s => `<button class="et-tile" data-et-act="section" data-et-section="${s.id}">
         <i class="fa-solid ${s.icon}"></i><span>${s.label}</span></button>`;
@@ -227,7 +227,7 @@ function buildHub() {
                 <details class="et-menu-group"><summary>Настройки таверны</summary>
                     <div class="et-menu-settings">${sections.filter(s => !destinations.includes(s.id)).map(tile).join('')}</div>
                 </details>
-                <div class="et-hub-cost" data-et-act="section" data-et-section="stage"></div>
+                <button type="button" class="et-hub-cost" data-et-act="section" data-et-section="stage"></button>
             </div>
         </section>`;
 }
@@ -239,7 +239,7 @@ function buildSceneSheet() {
         <section class="et-sheet et-menu-sheet" id="et-sheet-scene">
             <div class="et-grip"></div>
             <div class="et-sheet-body">
-                ${menuHeading('Сцена')}
+                ${menuHeading('Кадр и фон')}
                 <div class="et-scene-card">
                     <div class="et-scene-big"></div>
                     <div class="et-scene-meta"></div>
@@ -375,10 +375,10 @@ function renderCharsSheet() {
         return src.replace(/\{\{char\}\}/g, ch.name).replace(/\s+/g, ' ').slice(0, 90);
     };
     const rows = list.map(({ ch, idx }) => `
-        <div class="et-char ${String(c.characterId) === String(idx) ? 'et-on' : ''}" data-et-act="pickchar" data-idx="${idx}" data-name="${esc(ch.name.toLowerCase())}">
-            <img src="${ch.avatar && ch.avatar !== 'none' ? c.getThumbnailUrl('avatar', ch.avatar) : 'img/ai4.png'}" alt="" loading="lazy">
-            <div class="et-char-text"><b>${esc(ch.name)}</b><small>${esc(blurb(ch))}</small></div>
-            <button class="et-char-edit" data-et-act="editchar" data-idx="${idx}" aria-label="Редактировать"><i class="fa-solid fa-pen"></i></button>
+        <div class="et-char ${String(c.characterId) === String(idx) ? 'et-on' : ''}" data-idx="${idx}" data-name="${esc(ch.name.toLowerCase())}">
+            <button type="button" class="et-pick" data-et-act="pickchar" data-idx="${idx}"><img src="${ch.avatar && ch.avatar !== 'none' ? c.getThumbnailUrl('avatar', ch.avatar) : 'img/ai4.png'}" alt="" loading="lazy">
+            <span class="et-char-text"><b>${esc(ch.name)}</b><small>${esc(blurb(ch))}</small></span></button>
+            <button class="et-char-edit" data-et-act="editchar" data-idx="${idx}" aria-label="Редактировать ${esc(ch.name)}"><i class="fa-solid fa-pen"></i></button>
         </div>`).join('');
     const body = document.querySelector('#et-sheet-chars .et-sheet-body');
     body.innerHTML = `
@@ -390,12 +390,18 @@ function renderCharsSheet() {
         <div class="et-row">
             <button class="et-btn et-btn-ghost" data-et-act="importchat"><i class="fa-solid fa-box-open"></i> Загрузить чат из файла</button>
         </div>
-        ${list.length > 6 ? '<input class="text_pole et-char-search" type="search" placeholder="Поиск">' : ''}
+        ${list.length > 6 ? '<input class="text_pole et-char-search" type="search" placeholder="Найти персонажа" aria-label="Найти персонажа">' : ''}
+        <p hidden class="et-no-chars" role="status">Никого не нашли. Попробуй другое имя.</p>
         <div class="et-chars">${rows || '<p class="et-note">Пока никого. Создай персонажа или импортируй карточку.</p>'}</div>
         <button class="et-btn et-btn-ghost et-chars-more" data-et-act="allchars"><i class="fa-solid fa-sliders"></i> Теги, папки и группы</button>`;
     $(body).find('.et-char-search').on('input', function () {
         const q = this.value.trim().toLowerCase();
-        $(body).find('.et-char').each(function () { this.style.display = !q || this.dataset.name.includes(q) ? '' : 'none'; });
+        let count = 0;
+        $(body).find('.et-char').each(function () {
+            this.hidden = !this.dataset.name.includes(q);
+            if (!this.hidden) count++;
+        });
+        body.querySelector('.et-no-chars').hidden = count > 0;
     });
 }
 
@@ -833,7 +839,7 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
     const im = s.images;
     if (mesId < 0) return;
     if (!im.model) {
-        if (!auto) { toast().info('Выберите модель картинок в «Сцена и арт»'); openStageSettings(); }
+        if (!auto) { toast().info('Выберите модель картинок в «Сцена и оформление»'); openStageSettings(); }
         return;
     }
     if (imageBusy) { if (!auto) toast().info('Картинка уже рисуется'); return; }
@@ -883,7 +889,7 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
         if (s.haptics) haptic('tick');
     } catch (e) {
         if (e.name === 'AbortError') toast().info('Генерация отменена');
-        else if (e.message === 'no-helper') toast().warning('Нужна служебная модель для промптов: выберите профиль в «Сцена и арт» или в Elephant Memory');
+        else if (e.message === 'no-helper') toast().warning('Нужна служебная модель для промптов: выберите профиль в «Сцена и оформление» или в Elephant Memory');
         else { toast().error(e.message || String(e), 'Картинка'); log('image failed', e); }
         if (auto && data) data.lastImageAt = mesId; // do not retry on every message
     } finally {
@@ -895,11 +901,59 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
 
 // ------------------------------------------------------------------ settings sheet
 
+// Keep the original controls and event delegation, including asynchronously
+// inserted sections from other modules. Searching does not change saved state.
+function settingsNavigation(body) {
+    const root = body.querySelector('.et-settings');
+    const heading = root.querySelector('.et-menu-heading');
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'text_pole et-settings-search';
+    search.placeholder = 'Найти настройку';
+    search.setAttribute('aria-label', search.placeholder);
+    const empty = document.createElement('p');
+    empty.setAttribute('role','status');
+    empty.textContent = 'Совпадений нет. Попробуй другое слово.';
+    heading.after(search, empty);
+    function update() {
+        const q = search.value.toLowerCase().trim();
+        let hits = 0;
+        for (const group of root.querySelectorAll(':scope > .et-group')) {
+            const h = group.querySelector(':scope > .et-h');
+            if (!h) continue;
+            let toggle = h.querySelector('.et-fold');
+            if (!toggle) {
+                toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.className = 'et-fold';
+                toggle.textContent = h.textContent.replace(/^[^а-яa-z0-9]+/iu,'').trim();
+                h.replaceChildren(toggle);
+                toggle.onclick = () => {
+                    const open = group.classList.toggle('et-expanded');
+                    toggle.setAttribute('aria-expanded',String(open));
+                    if (!search.value.trim()) group.dataset.open = open ? 'yes' : 'no';
+                };
+            }
+            const matches = !q || group.textContent.toLowerCase().includes(q);
+            group.classList.toggle('et-filtered', !matches);
+            if (matches) hits++;
+            const open = q ? matches : group.dataset.open === 'yes';
+            group.classList.toggle('et-expanded', open);
+            toggle.setAttribute('aria-expanded', String(open));
+        }
+        empty.hidden = hits !== 0;
+    }
+    search.oninput = update;
+    new MutationObserver(update).observe(root, {childList:true});
+    update();
+}
+
 async function openStageSettings() {
     const body = document.querySelector('#et-sheet-stage .et-sheet-body');
     if (!body.dataset.ready) {
         body.innerHTML = await fetch(new URL('./settings.html', import.meta.url)).then(r => r.text());
-        body.querySelector('.et-title').outerHTML = menuHeading('Сцена и арт');
+        body.querySelector('.et-title').outerHTML = menuHeading('Сцена и оформление');
+        settingsNavigation(body);
         body.dataset.ready = '1';
         bindSettings($(body));
     }
