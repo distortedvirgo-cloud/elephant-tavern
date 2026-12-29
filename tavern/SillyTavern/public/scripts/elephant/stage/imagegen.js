@@ -72,10 +72,11 @@ export async function personaLook(settings, { force = false, generate = true } =
 }
 export const personaKey = () => user_avatar;
 
-export async function buildPrompt(settings, mode, mesId) {
+export async function buildPrompt(settings, mode, mesId, checkTarget) {
     const c = ctx();
     const character = currentCharacter();
     const [dna, avatar] = await Promise.all([visualDna(settings).catch(() => ''), avatarAppearance(settings, character)]);
+    checkTarget?.();
     if (character?.key !== currentCharacter()?.key || c.chatMetadata !== ctx().chatMetadata) throw new Error('Чат сменился');
     const state = mesId === c.chat.length - 1 ? memoryState() : '';
     const exact = String(settings.dnaTag?.[character?.key] || '').trim();
@@ -95,6 +96,7 @@ export async function buildPrompt(settings, mode, mesId) {
     const custom = settings.prompts?.[mode];
     const key = mode === 'auto' && look ? 'auto_duo' : mode;
     const template = custom && /PROMPT:/.test(custom) ? custom : (PROMPT_TEMPLATES[key] || PROMPT_TEMPLATES.auto);
+    checkTarget?.();
     if (character?.key !== currentCharacter()?.key || c.chatMetadata !== ctx().chatMetadata) throw new Error('Чат сменился');
     const imageEvidence = avatar ? '\n' + renderPrompt('avatar_apply', { char: c.name2, appearance: avatar }) : '';
     const aspect = settings.size === 'square' ? 'square' : settings.size === 'portrait' || (mode === 'portrait' && (!settings.size || settings.size === 'auto')) ? 'vertical' : 'wide';
@@ -142,7 +144,7 @@ export async function generateImage(settings, prompt, mode, signal) {
 }
 
 /** Saves the image under the character's folder and attaches it to the message. */
-export async function attachToMessage(mesId, base64, prompt, mode, checkTarget) {
+export async function attachToMessage(mesId, base64, prompt, mode, checkTarget, { auto = false } = {}) {
     const c = ctx();
     const message = c.chat[mesId];
     if (!message) return null;
@@ -161,7 +163,7 @@ export async function attachToMessage(mesId, base64, prompt, mode, checkTarget) 
     const $mes = globalThis.jQuery(`#chat .mes[mesid="${mesId}"]`);
     if ($mes.length) {
         c.appendMediaToMessage(message, $mes, 'keep');
-        if (mesId === c.chat.length - 1) c.scrollOnMediaLoad?.();
+        if (!auto && mesId === c.chat.length - 1) c.scrollOnMediaLoad?.();
     }
     await c.saveChat();
     log('image attached', mesId, url);

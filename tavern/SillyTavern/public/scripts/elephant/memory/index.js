@@ -185,7 +185,6 @@ export const DEFAULT_SETTINGS = {
     replyCheck: 'off', // off | notify | auto
     maxRetries: 1,
     stateDepth: 4,
-    waitMs: 30000,
     // Перевод
     translateEnabled: false,
     translatorProfile: '',
@@ -349,7 +348,6 @@ export function hideSummarized(promptChat, realChat, upTo, ignoreSymbol, protect
 // ---------------------------------------------------------------------------
 
 const ctx = () => globalThis.SillyTavern.getContext();
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function ask(text) {
     const c = ctx();
     if (c.Popup?.show?.confirm) return Boolean(await c.Popup.show.confirm('Elephant Memory', text));
@@ -359,7 +357,19 @@ async function ask(text) {
 const toast = () => globalThis.toastr ?? { info: console.info, warning: console.warn, error: console.error, success: console.info };
 
 let busy = null;
-let stopRequested = false;
+let memoryEpoch = 0;
+
+// Message objects can be edited or swiped in place. Capture the source, not just the index.
+function messageTarget(idx) {
+    const c = ctx();
+    const id = c.getCurrentChatId?.();
+    const msg = c.chat?.[idx];
+    const text = msg?.mes;
+    const swipe = msg?.swipe_id;
+    return () => msg && ctx().getCurrentChatId?.() === id && ctx().chat?.[idx] === msg
+        && msg.mes === text && msg.swipe_id === swipe;
+}
+
 const retries = new Map();
 
 export function settings() {
@@ -492,7 +502,7 @@ async function mergeArc(entries) {
     return callModel(s.prompts.chronicler_system, fillTemplate(s.prompts.arc, { scenes, max_words: s.arcMaxWords }));
 }
 
-async function updateState(data, settledEnd, chatId) {
+async function updateState(data, settledEnd, current) {
     const s = settings();
     const chat = ctx().chat;
     const from = Math.max(Math.min(data.stateUpTo, settledEnd), settledEnd - s.stateMaxMessages);
@@ -510,7 +520,7 @@ async function updateState(data, settledEnd, chatId) {
         messages: who ? `[Who ${names().user} (the player) really is — true even if characters in the story don't know it yet: ${who.slice(0, 1200)}]\n\n${messages}` : messages,
         max_words: s.stateMaxWords,
     }));
-    if (!chatStillSame(chatId) || stopRequested) return;
+    if (!current()) return;
     if (!newState) throw new Error('Служебная модель вернула пустую карточку');
 
     data.lastReview = '';
@@ -520,7 +530,7 @@ async function updateState(data, settledEnd, chatId) {
             previous_state: redact(data.state) || '(empty)',
             new_state: newState,
         }), 'critic');
-        if (!chatStillSame(chatId) || stopRequested) return;
+        if (!current()) return;
         if (verdict && !isOk(verdict)) {
             data.lastReview = verdict;
             const fixed = await callModel(s.prompts.chronicler_system, fillTemplate(s.prompts.fix, {
@@ -529,7 +539,7 @@ async function updateState(data, settledEnd, chatId) {
                 problems: verdict,
                 max_words: s.stateMaxWords,
             }));
-            if (!chatStillSame(chatId) || stopRequested) return;
+            if (!current()) return;
             if (fixed) newState = fixed;
         } else {
             data.lastReview = 'OK';
@@ -546,7 +556,9 @@ async function updateState(data, settledEnd, chatId) {
  */
 export function maintain({ manual = false, forceState = false } = {}) {
     if (busy) return busy;
-    busy = (async () => {
+    const epoch = memoryEpoch;
+    let current = () => epoch === memoryEpoch;
+    const pending = (async () => {
         const s = settings();
         if (!s.enabled || !hasChat()) return;
         const chatId = ctx().getCurrentChatId();
@@ -556,39 +568,40 @@ export function maintain({ manual = false, forceState = false } = {}) {
 
         const chat = ctx().chat;
         const plan = planMaintenance(chat.length, data, s);
+        if (!manual && !forceState && !plan.sceneChunks.length && !plan.needState && !arcMergeCount(data.scenes.length, s)) return true;
+        // New turns may be appended while summaries run. Reject edits/deletions to
+        // the range being summarized and manual corrections to this chat's memory.
+        const sources = chat.slice(0, plan.settledEnd).map(m => [m, m?.mes, m?.swipe_id]);
+        current = () => epoch === memoryEpoch && chatStillSame(chatId) && getData() === data
+            && s.enabled && sources.every(([m, text, swipe], i) => chat[i] === m && m?.mes === text && m?.swipe_id === swipe);
         let chunks = plan.sceneChunks;
 
         if (!manual && chunks.length > s.maxChunksPerRun) {
-            if (!data.warnedBacklog) {
-                data.warnedBacklog = true;
-                toast().info(`В этом чате ${chunks.length} несжатых блоков. Сжимаю постепенно по ${s.maxChunksPerRun} за ход. Чтобы сжать всё сразу, нажмите «Пересобрать память».`, 'Elephant Memory');
-            }
             chunks = chunks.slice(0, s.maxChunksPerRun);
         }
 
         let changed = false;
         let i = 0;
         for (const [from, to] of chunks) {
-            if (stopRequested || !chatStillSame(chatId)) return;
+            if (!current()) return;
             if (manual && chunks.length > 1) setStatus(`Сжимаю блок ${++i} из ${chunks.length}…`);
             const text = await summarizeScene(chat, from, to);
-            if (!chatStillSame(chatId) || stopRequested) return;
+            if (!current()) return;
             data.scenes.push({ from, to, text: text || '(empty)' });
             data.summarizedUpTo = to;
             data.anchor = keyOf(chat[to - 1]);
             changed = true;
             await saveData();
-            applyInjections();
         }
 
         let guard = 0;
         let mergeN = arcMergeCount(data.scenes.length, s);
         while (mergeN > 0 && guard++ < 50) {
-            if (stopRequested || !chatStillSame(chatId)) return;
+            if (!current()) return;
             const batch = data.scenes.slice(0, mergeN);
             setStatus('Объединяю сцены в главу…');
             const text = await mergeArc(batch);
-            if (!chatStillSame(chatId) || stopRequested) return;
+            if (!current()) return;
             if (!text) break;
             data.arcs.push({ from: batch[0].from, to: batch[batch.length - 1].to, text });
             data.scenes.splice(0, mergeN);
@@ -598,25 +611,36 @@ export function maintain({ manual = false, forceState = false } = {}) {
         }
 
         if (plan.needState || (forceState && plan.settledEnd > 0)) {
+            if (!current()) return;
             setStatus('Обновляю карточку состояния…');
-            await updateState(data, plan.settledEnd, chatId);
-            if (!chatStillSame(chatId)) return;
+            await updateState(data, plan.settledEnd, current);
+            if (!current()) return;
             changed = true;
             await saveData();
         }
 
-        if (changed) applyInjections();
+        if (!current()) return;
+        // A generation may already be composing a prompt with the old cutoff.
+        // Its interceptor will install the new summary atomically on the next turn.
+        if (changed && (manual || forceState)) applyInjections();
+        return true;
     })()
         .catch(err => {
+            if (!current()) return;
             console.error('[Elephant Memory]', err);
             toast().error(String(err?.cause?.message || err?.message || err), 'Elephant Memory: ошибка служебной модели');
         })
         .finally(() => {
+            if (busy !== pending) return;
             busy = null;
-            stopRequested = false;
             setStatus('');
             refreshUI();
         });
+    busy = pending;
+    if (globalThis.jQuery) {
+        globalThis.jQuery('#em_stop').prop('hidden', false);
+        globalThis.jQuery('#em_update_now, #em_rebuild').prop('disabled', true);
+    }
     return busy;
 }
 
@@ -641,12 +665,13 @@ async function checkReply(mesId) {
     if (!data?.state || !msg || msg.is_user || msg.is_system || idx !== chat.length - 1) return;
 
     const chatId = c.getCurrentChatId();
+    const current = messageTarget(idx);
     const verdict = await callModel(s.prompts.goldfish_system, fillTemplate(s.prompts.reply_check, {
         state: data.state,
         messages: formatMessages(chat, Math.max(0, idx - 2), idx, names()),
         reply: cleanText(msg.mes),
     }), 'critic');
-    if (!chatStillSame(chatId)) return;
+    if (!current() || idx !== ctx().chat.length - 1 || !s.enabled || s.replyCheck === 'off') return;
     const res = parseReplyCheck(verdict);
     data.lastReplyCheck = res.ok ? `#${idx}: OK` : `#${idx}: ${res.reason}`;
     refreshUI();
@@ -668,7 +693,7 @@ async function checkReply(mesId) {
 // Контекстный перевод
 // ---------------------------------------------------------------------------
 
-const translating = new Set();
+const translating = new Map();
 
 function glossaryText() {
     const s = settings();
@@ -702,13 +727,16 @@ function veilOn() {
 function veilOff({ scrollTo = null } = {}) {
     clearTimeout(veilTimer);
     if (!document.body.classList.contains('em-tr-veil')) return;
+    const chatEl = document.getElementById('chat');
+    const follow = scrollTo !== null && chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 80;
     document.body.classList.remove('em-tr-veil');
-    if (scrollTo === null) return;
+    if (!follow) return;
+    const current = messageTarget(scrollTo);
     // Длинный ответ — к его началу, короткий — к низу чата.
     requestAnimationFrame(() => {
-        const chatEl = document.getElementById('chat');
-        const mes = chatEl?.querySelector(`.mes[mesid="${scrollTo}"]`);
-        if (!chatEl || !mes) return;
+        if (!current() || ctx().chat.length !== scrollTo + 1 || document.body.classList.contains('em-tr-veil')) return;
+        const mes = chatEl.querySelector(`.mes[mesid="${scrollTo}"]`);
+        if (!mes) return;
         const top = mes.offsetTop - 8;
         const bottom = chatEl.scrollHeight - chatEl.clientHeight;
         chatEl.scrollTo({ top: mes.offsetHeight > chatEl.clientHeight ? top : bottom, behavior: 'smooth' });
@@ -720,7 +748,7 @@ function veilOff({ scrollTo = null } = {}) {
 // уходит переводчику, и русский текст появляется в пузыре по частям. Когда
 // ответ готов, переведённые куски собираются, недостающие доводятся.
 // ---------------------------------------------------------------------------
-const live = { on: false };
+let live = { on: false };
 
 function liveEligible() {
     const s = settings();
@@ -745,8 +773,8 @@ function splitParas(text) {
 }
 
 function liveReset(on) {
-    live.on = on;
-    live.chatId = ctx().getCurrentChatId?.();
+    // In-flight paragraph promises belong only to the stream that started them.
+    live = { on, chatId: ctx().getCurrentChatId?.() };
     live.queued = 0;      // how many paragraphs of the stream are queued
     live.paras = [];      // original paragraphs in order
     live.trans = [];      // their translations (same index)
@@ -811,10 +839,16 @@ function pumpLive() {
     if (next < 0) return;
     const text = live.paras[next];
     const idx = live.mesId;
+    const session = live;
     live.busy = translateChunk(text, idx, pairsBefore(next))
-        .then((t) => { live.trans[next] = t; live.byText.set(text, t); renderLive(); })
-        .catch((e) => { console.warn('[Elephant Memory] live translate', e); live.failed = true; })
-        .finally(() => { live.busy = null; if (!live.failed) pumpLive(); });
+        .then((t) => {
+            if (session !== live || session.chatId !== ctx().getCurrentChatId?.()) return;
+            session.trans[next] = t;
+            session.byText.set(text, t);
+            renderLive();
+        })
+        .catch((e) => { console.warn('[Elephant Memory] live translate', e); session.failed = true; })
+        .finally(() => { session.busy = null; if (session === live && !session.failed) pumpLive(); });
 }
 
 function onStreamText(text) {
@@ -842,13 +876,17 @@ async function finishLive(idx) {
     const m = c.chat?.[idx];
     if (!live.on || !m || live.failed || c.getCurrentChatId?.() !== live.chatId) { live.on = false; return false; }
     live.on = false;
-    live.finishing = true;
-    try { return await finishLiveInner(idx, m); } finally { live.finishing = false; }
+    const session = live;
+    const current = messageTarget(idx);
+    session.finishing = true;
+    try { return await finishLiveInner(idx, m, () => session === live && current()); }
+    finally { session.finishing = false; }
 }
 
-async function finishLiveInner(idx, m) {
+async function finishLiveInner(idx, m, current) {
     const c = ctx();
     try { await live.busy; } catch { /* handled */ }
+    if (!current()) return false;
     const paras = splitParas(m.mes);
     const out = [];
     const pairs = [];
@@ -857,6 +895,7 @@ async function finishLiveInner(idx, m) {
         if (t === undefined) {
             if (!p.trim()) { out.push(p); continue; }
             t = await translateChunk(p, idx, pairs.slice(-3));
+            if (!current()) return false;
             // Show it right away while the rest is finishing.
             live.trans.push(t);
         }
@@ -864,7 +903,7 @@ async function finishLiveInner(idx, m) {
         pairs.push([p, t]);
         live.on = true; live.mesId = idx; live.trans = [...out]; renderLive(); live.on = false;
     }
-    if (hashText(c.chat[idx]?.mes) !== hashText(m.mes)) return false;
+    if (!current()) return false;
     const text = out.join('\n\n');
     m.extra ??= {};
     m.extra.em_tr = { src: hashText(m.mes), text };
@@ -877,10 +916,7 @@ async function finishLiveInner(idx, m) {
 
 /** Переводит сообщение для показа (оригинал остаётся в промпте). */
 export async function translateForDisplay(idx, { force = false } = {}) {
-    const s = settings();
-    const c = ctx();
-    const chat = c.chat;
-    const m = chat?.[idx];
+    const m = ctx().chat?.[idx];
     if (!m || m.is_system || isPlaceholderText(m.mes)) return false;
     if (typeof m.extra !== 'object' || !m.extra) m.extra = {};
 
@@ -893,11 +929,22 @@ export async function translateForDisplay(idx, { force = false } = {}) {
         return true;
     }
 
-    const key = `${c.getCurrentChatId?.()}:${idx}:${src}`;
-    if (translating.has(key)) return false;
-    translating.add(key);
+    const previous = translating.get(m);
+    if (previous?.current()) return previous.pending;
+    const request = { current:messageTarget(idx) };
+    const current = () => request.current() && translating.get(m) === request;
+    translating.set(m, request);
+    request.pending = translateMessage(idx, m, src, current).finally(() => {
+        if (translating.get(m) === request) translating.delete(m);
+    });
+    return request.pending;
+}
+
+async function translateMessage(idx, m, src, current) {
+    const c = ctx();
+    const s = settings();
+    const chat = c.chat;
     try {
-        const chatId = c.getCurrentChatId?.();
         const { masked, parts } = maskProtected(m.mes, { maskVtk: !s.translateVtk });
         const nm = names();
         const speaker = m.name || (m.is_user ? nm.user : nm.char);
@@ -911,7 +958,7 @@ export async function translateForDisplay(idx, { force = false } = {}) {
         }), 'translator', s.translateMaxTokens);
         const out = cleanTranslation(raw);
         // Чат сменился или сообщение изменилось, пока шёл перевод
-        if (!out || c.getCurrentChatId?.() !== chatId || hashText(ctx().chat[idx]?.mes) !== src) return false;
+        if (!out || !current()) return false;
         const text = keepSpeechColours(m.mes, unmaskProtected(out, parts, m.mes));
         m.extra.em_tr = { src, text };
         m.extra.display_text = text;
@@ -919,11 +966,10 @@ export async function translateForDisplay(idx, { force = false } = {}) {
         await c.saveChat?.();
         return true;
     } catch (e) {
+        if (!current()) return false;
         console.error('[Elephant Memory] translate', e);
         toast().error(String(e?.cause?.message || e?.message || e), 'Elephant Memory: ошибка перевода');
         return false;
-    } finally {
-        translating.delete(key);
     }
 }
 
@@ -936,6 +982,7 @@ export async function translateOutgoing(idx) {
     if (!m || !m.is_user || m.is_system || !hasCyrillic(m.mes)) return;
     if (typeof m.extra !== 'object' || !m.extra) m.extra = {};
     const original = m.mes;
+    const current = messageTarget(idx);
     try {
         const { masked, parts } = maskProtected(original);
         const raw = await callModel(s.prompts.translator_system, fillTemplate(s.prompts.translate_input, {
@@ -945,12 +992,13 @@ export async function translateOutgoing(idx) {
             text: masked,
         }), 'translator', s.translateMaxTokens);
         const out = cleanTranslation(raw);
-        if (!out) return;
+        if (!out || !current()) return;
         m.mes = unmaskProtected(out, parts, original);
         m.extra.display_text = original;
         m.extra.em_tr = { src: hashText(m.mes), text: original };
         refreshMessage(idx);
     } catch (e) {
+        if (!current()) return;
         console.error('[Elephant Memory] translate input', e);
         toast().error('Не удалось перевести ваше сообщение — отправлено как есть.', 'Elephant Memory');
     }
@@ -961,6 +1009,7 @@ async function translateImpersonation() {
     const s = settings();
     if (!s.translateEnabled || !s.translateImpersonate || !globalThis.jQuery) return;
     const $ta = globalThis.jQuery('#send_textarea');
+    const chatId = ctx().getCurrentChatId?.();
     const text = String($ta.val() ?? '');
     if (!text.trim() || hasCyrillic(text)) return;
     const { masked, parts } = maskProtected(text);
@@ -973,7 +1022,7 @@ async function translateImpersonation() {
         text: masked,
     }), 'translator', s.translateMaxTokens);
     const out = cleanTranslation(raw);
-    if (out) $ta.val(unmaskProtected(out, parts, text)).trigger('input');
+    if (out && chatId === ctx().getCurrentChatId?.() && $ta.val() === text) $ta.val(unmaskProtected(out, parts, text)).trigger('input');
 }
 
 /** Кнопка 🌐 на сообщении: перевод ⇄ оригинал. */
@@ -1037,6 +1086,8 @@ export async function showRecap() {
     const c = ctx();
     const data = getData();
     const chat = c.chat;
+    const idx = chat.length - 1;
+    const current = messageTarget(idx);
     setStatus('Готовлю пересказ…');
     try {
         const text = await callModel(s.prompts.chronicler_system, fillTemplate(s.prompts.recap, {
@@ -1046,14 +1097,14 @@ export async function showRecap() {
             target: s.translateTarget,
             max_words: s.recapWords,
         }));
-        if (!text) return '';
+        if (!text || !current() || ctx().chat.length !== idx + 1) return '';
         const html = `<h3>Где мы остановились</h3><div style="text-align:left">${escapeHtml(text).replace(/\n/g, '<br>')}</div>`;
         if (c.callGenericPopup) await c.callGenericPopup(html, c.POPUP_TYPE?.TEXT ?? 1, '', { wide: true });
         else toast().info(text, 'Пересказ', { timeOut: 60000 });
         return text;
     } catch (e) {
         console.error('[Elephant Memory] recap', e);
-        toast().error(String(e?.message || e), 'Elephant Memory: пересказ');
+        if (current()) toast().error(String(e?.message || e), 'Elephant Memory: пересказ');
         return '';
     } finally {
         setStatus('');
@@ -1088,7 +1139,8 @@ globalThis.elephantMemory_interceptor = async function (chat, contextSize, abort
         const s = settings();
         if (!s.enabled || !hasChat()) return;
         if (type === 'quiet') return;
-        if (busy) await Promise.race([busy, sleep(Number(s.waitMs))]);
+        // Pending summaries are still represented by the original messages.
+        // Hide only ranges already covered by a completed summary in this snapshot.
         const data = getData();
         applyInjections();
         if (!data?.summarizedUpTo) return;
@@ -1119,9 +1171,13 @@ export function refreshUI() {
     const s = settings();
     const data = getData();
 
+    $('#em_stop').prop('hidden', !busy);
+    $('#em_update_now, #em_rebuild').prop('disabled', !data || !s.enabled || Boolean(busy));
+    $('#em_clear, #em_recap').prop('disabled', !data);
     $('#em_profile_warning').toggle(!s.helperProfile && !ctx().extensionSettings?.elephant_stage?.helperModel);
 
     if (!data) {
+        $('#em_tokens, #em_review, #em_replycheck').text('');
         $('#em_status').text('Откройте чат, чтобы увидеть его память.');
         $('#em_state, #em_scenes, #em_arcs').val('').prop('disabled', true);
         return;
@@ -1135,7 +1191,13 @@ export function refreshUI() {
     $('#em_replycheck').text(data.lastReplyCheck ? `Последняя проверка ответа: ${data.lastReplyCheck}` : '');
 
     const chatLen = ctx().chat.length;
-    $('#em_status').text(`Сжато сообщений: ${data.summarizedUpTo} из ${chatLen} · глав: ${data.arcs.length} · сцен: ${data.scenes.length} · карточка до #${data.stateUpTo}`);
+    const counts = [
+        data.summarizedUpTo && `Сжато сообщений — ${data.summarizedUpTo} из ${chatLen}`,
+        data.arcs.length && `Глав — ${data.arcs.length}`,
+        data.scenes.length && `Сцен — ${data.scenes.length}`,
+        data.stateUpTo && `Карточка до #${data.stateUpTo}`,
+    ].filter(Boolean);
+    $('#em_status').text(counts.join(' · ') || (s.enabled ? 'Память заполнится по ходу игры.' : 'Память выключена.'));
 
     clearTimeout(statsTimer);
     statsTimer = setTimeout(updateTokenStats, 300);
@@ -1144,12 +1206,13 @@ export function refreshUI() {
 async function updateTokenStats() {
     const c = ctx();
     const data = getData();
-    if (!data || typeof c.getTokenCountAsync !== 'function') return;
+    if (!data || typeof c.getTokenCountAsync !== 'function' || !globalThis.jQuery('#em_status').is(':visible')) return;
     try {
         const chat = c.chat;
         const hiddenText = chat.slice(0, Math.min(data.summarizedUpTo, chat.length)).filter(m => !m.is_system).map(m => m.mes).join('\n');
         const memText = buildLongTerm(data) + '\n' + buildStateBlock(data);
         const [hidden, mem] = await Promise.all([c.getTokenCountAsync(hiddenText), c.getTokenCountAsync(memText)]);
+        if (getData() !== data) return;
         const saved = hidden - mem;
         globalThis.jQuery('#em_tokens').text(`Память: ~${mem} ток. вместо ~${hidden} ток. старой истории${saved > 0 ? ` · экономия ~${saved} ток. на каждом запросе` : ''}`);
     } catch (e) {
@@ -1217,6 +1280,7 @@ function bindSettings() {
     $('#em_state, #em_scenes, #em_arcs').on('input', function () {
         const data = getData();
         if (!data) return;
+        memoryEpoch++;
         if (this.id === 'em_state') data.state = this.value;
         if (this.id === 'em_scenes') data.scenes = textToEntries(this.value);
         if (this.id === 'em_arcs') data.arcs = textToEntries(this.value);
@@ -1256,13 +1320,16 @@ function bindSettings() {
     $('#em_rebuild').on('click', rebuildMemory);
     $('#em_stop').on('click', () => {
         if (busy) {
-            stopRequested = true;
+            memoryEpoch++;
             setStatus('Останавливаю после текущего вызова…');
         }
     });
     $('#em_clear').on('click', async () => {
-        if (!getData()) return;
+        const previous = getData();
+        if (!previous) return;
         if (!(await ask('Стереть всю память этого чата? Сами сообщения не пострадают.'))) return;
+        if (getData() !== previous) return;
+        memoryEpoch++;
         ctx().chatMetadata[MODULE] = emptyData();
         await saveData();
         applyInjections();
@@ -1278,13 +1345,14 @@ async function rebuildMemory() {
     }
     const chat = ctx().chat;
     const s = settings();
+    const previous = getData();
     const chunks = Math.max(0, Math.floor((chat.length - s.keepRecent) / s.sceneChunk));
     const calls = chunks + Math.ceil(chunks / Math.max(1, s.scenesBeforeArc - s.keepScenes)) + (s.goldfishState ? 3 : 1);
     if (!(await ask(`Пересобрать память с нуля? Это примерно ${calls} вызовов служебной модели${s.helperProfile || ctx().extensionSettings?.elephant_stage?.helperModel ? '' : ' (ВНИМАНИЕ: служебная модель не выбрана — пойдёт через основную модель)'}.`))) return;
+    if (busy || getData() !== previous || !s.enabled) return;
     ctx().chatMetadata[MODULE] = emptyData();
     applyInjections();
-    await maintain({ manual: true, forceState: true });
-    toast().success('Память пересобрана.', 'Elephant Memory');
+    if (await maintain({ manual: true, forceState: true })) toast().success('Память пересобрана.', 'Elephant Memory');
 }
 
 function registerCommands() {
@@ -1323,21 +1391,30 @@ export async function init() {
     const html = await fetch(new URL('./settings.html', import.meta.url)).then(r => r.text());
     $('#extensions_settings2').append(html);
     bindSettings();
+    const summary = document.getElementById('em_status');
+    if (summary && globalThis.IntersectionObserver) {
+        new IntersectionObserver(([row]) => { if (row.isIntersecting) updateTokenStats(); }).observe(summary);
+    }
     registerCommands();
 
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
     let maintainTimer = null;
+    let recapTimer = null;
     const scheduleMaintain = () => {
         clearTimeout(maintainTimer);
         maintainTimer = setTimeout(() => maintain(), 800);
     };
 
     ev.on(et.CHAT_CHANGED, () => {
+        memoryEpoch++;
+        busy = null;
+        setStatus('');
         applyInjections();
         refreshUI();
         scheduleMaintain();
-        setTimeout(() => maybeRecapOnOpen(), 1500);
+        clearTimeout(recapTimer);
+        recapTimer = setTimeout(() => maybeRecapOnOpen(), 1500);
         const s = settings();
         const chat = ctx().chat ?? [];
         if (s.translateEnabled && s.translateIncoming && chat.length === 1 && !chat[0].is_user) translateForDisplay(0);
@@ -1347,40 +1424,48 @@ export async function init() {
     ev.on(et.MESSAGE_RECEIVED, (mesId, type) => {
         if (type === 'impersonate') return veilOff();
         const idx = Number(mesId);
+        const target = messageTarget(idx);
+        const session = live;
+        const current = () => session === live && target();
         (async () => {
-            let regenerated = false;
             try {
                 // Сначала перевод (его ждёт игрок), проверка ответа — потом.
                 const s = settings();
                 if (s.translateEnabled && s.translateIncoming) {
                     const ok = await finishLive(idx).catch((e) => { console.warn('[Elephant Memory] live finish', e); return false; });
-                    if (!ok) await translateForDisplay(idx).catch(() => false);
+                    if (!ok && current()) await translateForDisplay(idx).catch(() => false);
                 }
+                if (!current()) return;
                 $(`#chat .mes[mesid="${idx}"] .em-tr-live`).remove();
                 veilOff({ scrollTo: idx });
                 // One light tap when the reply is ready; the app only lets it through in the background.
                 try { globalThis.ElephantApp?.haptic?.('ready'); } catch { /* not in the app */ }
                 document.dispatchEvent(new CustomEvent('elephant-reply-ready', { detail: { mesId: idx } }));
-                regenerated = await checkReply(idx);
+                await checkReply(idx);
             } catch (e) {
                 console.error('[Elephant Memory] reply check', e);
             } finally {
-                veilOff();
+                if (session === live) veilOff();
             }
+            if (!current()) return;
             scheduleMaintain();
             refreshUI();
         })();
     });
     if (et.GENERATION_STARTED) ev.on(et.GENERATION_STARTED, (type, _opts, dryRun) => {
         if (dryRun || ['quiet', 'impersonate'].includes(type)) return;
+        $('#chat .em-tr-live').remove();
         veilOn();
         liveReset(type !== 'continue' && liveEligible());
     });
     if (et.STREAM_TOKEN_RECEIVED) ev.on(et.STREAM_TOKEN_RECEIVED, onStreamText);
     // Остановка или ошибка без ответа — снимаем вуаль.
-    if (et.GENERATION_STOPPED) ev.on(et.GENERATION_STOPPED, () => { live.on = false; $('#chat .em-tr-live').remove(); veilOff(); });
-    if (et.GENERATION_ENDED) ev.on(et.GENERATION_ENDED, () => setTimeout(() => { if (!translating.size && !live.on && !live.finishing) veilOff(); }, 4000));
-    if (et.CHAT_CHANGED) ev.on(et.CHAT_CHANGED, () => veilOff());
+    if (et.GENERATION_STOPPED) ev.on(et.GENERATION_STOPPED, () => { liveReset(false); $('#chat .em-tr-live').remove(); veilOff(); });
+    if (et.GENERATION_ENDED) ev.on(et.GENERATION_ENDED, () => {
+        const session = live;
+        setTimeout(() => { if (session === live && !translating.has(ctx().chat.at(-1)) && !live.on && !live.finishing) veilOff(); }, 4000);
+    });
+    if (et.CHAT_CHANGED) ev.on(et.CHAT_CHANGED, () => { liveReset(false); veilOff(); });
 
     // Сообщение пользователя переводится до сборки промпта — поэтому ждём.
     const onUserRendered = async (mesId) => {

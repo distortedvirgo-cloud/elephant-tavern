@@ -128,12 +128,16 @@ function stateOf({ target, trail, saved }) {
     const pending = entry => entry && trail.some(point => point.key === entry.anchor)
         && (entry.replacementFor ?? null) === (snapshot?.artifact.id ?? null);
     const proof = saved.proposal?.verifiedAccess;
-    const proposal = pending(saved.proposal) && saved.proposal.anchor === anchor && proof
+    const offered = pending(saved.proposal) && proof;
+    const proposal = offered && saved.proposal.anchor === anchor
         && (!proof.inventory || inventory().includes(proof.quote)) ? saved.proposal.artifact : null;
     const last = trail.at(-1);
     const opening = last?.assistantCount === 1 && !trail.some(p => p.message.is_user);
     const checked = saved.checkedEmpty && trail.find(p => p.key === saved.checkedEmpty);
-    const changedBag = checked && saved.checkedBag !== JSON.stringify(inventory());
+    // Never accept a stale offer, or pay to redesign it on every subsequent turn.
+    // A changed inventory may justify checking again. Manual checks remain available.
+    const changedBag = (checked || offered) && saved.checkedBag !== JSON.stringify(inventory());
+    const ignoredOffer = offered && !proposal && !changedBag;
     const noItem = checked && checked === last && !changedBag;
     const retryDue = !checked || changedBag || last.assistantCount - checked.assistantCount >= 3;
     const inStory = last && assistant(last.message) && !isOoc(last.message.mes)
@@ -146,10 +150,11 @@ function stateOf({ target, trail, saved }) {
         status: operation && operation.mode !== 'update' ? 'generating'
             : error ? 'error' : noItem && !active ? 'unavailable' : deferred ? 'deferred' : proposal ? 'proposed' : active ? 'active' : 'idle',
         error,
+        updating: operation?.mode === 'update',
         canAccept: !storyGenerating && !operation,
         helperAvailable: helper,
-        autoEligible: Boolean(target && (freshChats.has(target.metadata) || opening || checked) && inStory && retryDue
-            && helper && !storyGenerating && !operation && !active && !proposal && !deferred && !noItem && !error),
+        autoEligible: Boolean(target && (freshChats.has(target.metadata) || opening || checked || offered) && inStory && retryDue
+            && helper && !storyGenerating && !operation && !active && !proposal && !ignoredOffer && !deferred && !noItem && !error),
     };
 }
 
@@ -161,8 +166,7 @@ export function getArtifactState() {
     return stateOf(history());
 }
 
-function publish() {
-    const state = getArtifactState();
+function publish(state = getArtifactState()) {
     window.dispatchEvent(new CustomEvent(ARTIFACT_UPDATED, { detail: state }));
     return state;
 }
@@ -195,10 +199,10 @@ function applyCanon(target, artifact) {
 
 export function reconcileArtifact() {
     const data = history();
-    const active = activeSnapshot(data.trail);
+    const state = stateOf(data);
     // getContext remains available after leaving the chat, so clear old injections there as well.
-    applyCanon(data.target ?? { c: ctx() }, active?.artifact);
-    return publish();
+    applyCanon(data.target ?? { c: ctx() }, state.active);
+    return publish(state);
 }
 
 function normalizeArtifact(input, artifactId) {
@@ -458,6 +462,7 @@ async function generate(data, mode, instruction, existing, { newTrail, replaceme
                 previousProposal: target.metadata[KEY]?.proposal ?? null,
                 proposal: { anchor: point.key, artifact, verifiedAccess, replacementFor: replacementFor?.id },
                 checkedEmpty: null,
+                checkedBag: job.bag,
                 deferred: null,
             };
         }

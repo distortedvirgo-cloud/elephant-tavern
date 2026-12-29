@@ -1,3 +1,4 @@
+import { watchMessages, replyCache } from './background.js';
 import { visibleText } from '../stage/visible.js';
 import { render as renderPrompt } from '../game/prompts.js';
 import { openPromptEditor } from '../ooc/index.js';
@@ -111,31 +112,52 @@ function openActions(id) {
     const isLast = id === lastMesId();
     const isChar = !msg.is_user && !msg.is_system;
     const $mes = $(`#chat .mes[mesid="${id}"]`);
-    const items = [
+    const initial = msg.mes;
+    const swipe = msg.swipe_id;
+    const chatId = c.getCurrentChatId?.();
+    const last = lastMesId();
+    const current = () => ctx().getCurrentChatId?.() === chatId && ctx().chat?.[id] === msg &&
+        msg.mes === initial && msg.swipe_id === swipe && lastMesId() === last;
+    const primary = [
         ['copy', 'fa-copy', 'Копировать'],
-        ['edit', 'fa-pen', 'Редактировать'],
-        isChar && isLast && ['continue', 'fa-forward', 'Продолжить ответ'],
-        isChar && isLast && ['swipe', 'fa-shuffle', 'Другой вариант'],
-        isChar && globalThis.ElephantStage && ['frame', 'fa-clapperboard', 'Кадр этой сцены'],
-        isChar && globalThis.ElephantStage && ['pov', 'fa-eye', 'POV-кадр'],
-        isChar && globalThis.ElephantStage && ['scene', 'fa-panorama', 'Общий план'],
+        ['edit', 'fa-pen', 'Изменить'],
+        isChar && isLast && ['continue', 'fa-forward', 'Продолжить'],
+        isChar && isLast && ['swipe', 'fa-shuffle', 'Другой ответ'],
         $mes.find('.em_tr_toggle').length && ['translate', 'fa-globe', 'Перевод ⇄ оригинал'],
+    ];
+    const images = isChar && globalThis.ElephantStage ? [
+        ['frame', 'fa-clapperboard', 'Кадр сцены'],
+        ['pov', 'fa-eye', 'От первого лица'],
+        ['scene', 'fa-panorama', 'Общий план'],
+    ] : [];
+    const manage = [
         ['branch', 'fa-code-branch', 'Ветка отсюда'],
-        ['checkpoint', 'fa-flag', 'Чекпоинт'],
-        ['delete', 'fa-trash-can', id === lastMesId() ? 'Удалить' : 'Удалить отсюда и ниже', 'ec-danger'],
-    ].filter(Boolean);
+        ['checkpoint', 'fa-flag', 'Сохранить точку'],
+        ['delete', 'fa-trash-can', isLast ? 'Удалить' : 'Удалить отсюда и ниже', 'ec-danger'],
+    ];
     const text = String(msg.extra?.display_text || msg.mes || '').replace(/<[^>]+>/g, '').trim();
-    $('#ec-actions .ec-preview').html(`<b>${escapeHtml(msg.name)}</b><span>${escapeHtml(text.slice(0, 160))}${text.length > 160 ? '…' : ''}</span>`);
-    $('#ec-actions .ec-list').html(items.map(([act, icon, label, cls]) => `<button class="ec-item ${cls || ''}" data-act="${act}"><i class="fa-solid ${icon}"></i><span>${label}</span></button>`).join(''))
+    const sheet = $('#ec-actions');
+    sheet.find('.ec-preview').html(`<b>${escapeHtml(msg.name)}</b><span>${escapeHtml(text.slice(0, 160))}${text.length > 160 ? '…' : ''}</span><button type="button" aria-label="Закрыть">×</button>`);
+    sheet.find('.ec-preview button').on('click', closeActions);
+    const buttons = rows => '<div class="ec-buttons">' + rows.filter(Boolean).map(([act, icon, label, cls]) =>
+        `<button type="button" class="ec-item ${cls || ''}" data-act="${act}"><i class="fa-solid ${icon}" aria-hidden="true"></i><span>${label}</span></button>`).join('') + '</div>';
+    const group = (title, rows) => rows.length ? `<details><summary>${title}</summary>${buttons(rows)}</details>` : '';
+    sheet.find('.ec-list').html(buttons(primary) + group('Иллюстрация', images) + group('Ветки и удаление', manage))
         .off('click').on('click', '.ec-item', async function () {
             closeActions();
-            await runAction(this.dataset.act, id, $mes, text);
+            if (current()) await runAction(this.dataset.act, id, $mes, text, current);
         });
-    $('#ec-actions').addClass('ec-open');
+    sheet.find('details').on('toggle', function () {
+        if (!this.open) return;
+        sheet.find('details').not(this).prop('open', false);
+        const overflow = this.getBoundingClientRect().bottom - sheet[0].getBoundingClientRect().bottom;
+        if (overflow > 0) sheet[0].scrollTop += overflow + 12;
+    });
+    sheet.addClass('ec-open').scrollTop(0);
     $('body').addClass('ec-sheet-open');
 }
 
-async function runAction(act, id, $mes, text) {
+async function runAction(act, id, $mes, text, current) {
     const c = ctx();
     switch (act) {
         case 'copy':
@@ -155,7 +177,7 @@ async function runAction(act, id, $mes, text) {
             const last = lastMesId();
             const many = id < last;
             const ok = await c.Popup.show.confirm(many ? `Удалить ${last - id + 1} сообщ.?` : 'Удалить сообщение?', many ? 'Это сообщение и все после него.' : '');
-            if (ok) await c.executeSlashCommandsWithOptions(`/cut ${id}-${last}`);
+            if (ok && current()) await c.executeSlashCommandsWithOptions(`/cut ${id}-${last}`);
             break;
         }
         default:
@@ -176,6 +198,14 @@ function ensureIdeasBar() {
     $('#form_sheld').prepend('<div id="ec-ideas"></div>');
     $('#form_sheld').prepend('<div id="ec-quick" role="group" aria-label="Действия в чате" hidden></div>');
     $('#leftSendForm').append('<button type="button" id="ec-quick-btn" aria-label="Действия в чате" aria-expanded="false" aria-controls="ec-quick"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>');
+    const trigger = document.getElementById('ec-quick-btn');
+    if (trigger) {
+        const label = () => trigger.setAttribute('aria-label', ['Действия в чате',
+            trigger.hasAttribute('data-ea-ready') && 'Новый предмет',
+            trigger.hasAttribute('data-ooc-ready') && 'Готовы правки OOC'].filter(Boolean).join('. '));
+        new MutationObserver(label).observe(trigger,{ attributes:true, attributeFilter:['data-ea-ready','data-ooc-ready'] });
+        label();
+    }
     $('#ec-quick-btn').on('click', () => {
         if (closeQuick()) return;
         showQuick(false);
@@ -185,14 +215,17 @@ function ensureIdeasBar() {
         panel.replaceChildren();
         const actions = quickActions();
         const top = ['scene','abilities','artifact','map'];
+        if (actions.some(([id]) => id === 'review')) top.unshift('review');
         const game = actions.some(([id]) => id === 'abilities');
-        const grouped = game && actions.some(([id]) => id === 'ooc');
+        const grouped = game && actions.some(([id]) => !top.includes(id) && id !== 'hero');
         if (top.filter(key => actions.some(([id]) => id === key)).length < 3) top.push('hero');
         const primary = top.map(key => actions.find(([id]) => id === key)).filter(Boolean);
         const shown = !grouped ? actions : more ? actions.filter(([id]) => !top.includes(id)) : primary;
         const entries = shown.map(([id,label,icon]) => [label,icon,() => {
             closeQuick(true);
-            quickActions().find(([name]) => name === id)?.[3]();
+            // A proposal can arrive while the menu is already open.
+            const key = name => ({ itemSetup:'artifact', review:'ooc' }[name] || name);
+            quickActions().find(([name]) => key(name) === key(id))?.[3]();
         }]);
         if (grouped) {
             const toggle = [more ? 'Назад' : 'Ещё', more ? 'fa-chevron-left' : 'fa-ellipsis', () => showQuick(!more)];
@@ -244,7 +277,8 @@ function quickActions() {
     if (state?.items?.length) actions.push(['items', 'Инвентарь', 'fa-box-open', () => game.openStateSheet('items')]);
     if (canOpenArtifact()) {
         const artifact = getArtifactState();
-        actions.push(['artifact', displayItem(artifact.active || artifact.proposal)?.title || 'Сюжетный предмет', 'fa-gem', openArtifact]);
+        const item = artifact.active || artifact.proposal;
+        actions.push([item ? 'artifact' : 'itemSetup', displayItem(item)?.title || 'Сюжетный предмет', 'fa-gem', openArtifact]);
     }
     if (state?.goals?.some(g => g.status === 'active') || state?.offers?.some(o => o.status === 'offered')) {
         actions.push(['goals', 'Цели', 'fa-bullseye', () => game.openStateSheet('goals')]);
@@ -262,7 +296,10 @@ function quickActions() {
             $('#rm_button_characters').trigger('click');
         }
     }]);
-    if (ctx().chat?.length) actions.push(['ooc', 'Инструкции OOC', 'fa-pen', () => openPromptEditor()]);
+    if (ctx().chat?.length) {
+        const ready = document.getElementById('ec-quick-btn')?.hasAttribute('data-ooc-ready');
+        actions.push([ready ? 'review' : 'ooc', ready ? 'Правки OOC' : 'Инструкции OOC', 'fa-pen', () => openPromptEditor()]);
+    }
     return actions;
 }
 
@@ -301,22 +338,22 @@ async function requestIdeas(c,current) {
     return usable.slice(0,3);
 }
 
-const sceneCache = new WeakMap();
+const cachedIdeas = replyCache();
+function ideaRequest(c,last) {
+    const anchored = watchMessages(ctx, [last], {atEnd:true});
+    const valid = () => anchored() && S().ideas !== 'off';
+    return { valid, load:() => cachedIdeas(last,valid,() => requestIdeas(c,valid)) };
+}
+
 function sceneIdeas() {
     const c = ctx(), last = c.chat?.at(-1);
     if (!last || last.is_user || last.is_system || S().ideas === 'off' || !hasHelper(stageSettings())) return null;
-    const chat = c.chat, chatId = c.getCurrentChatId?.(), swipe = last.swipe_id, source = last.mes;
-    const valid = () => ctx().chat === chat && ctx().getCurrentChatId?.() === chatId && chat.at(-1) === last && last.swipe_id === swipe && last.mes === source && S().ideas !== 'off';
+    const {load,valid} = ideaRequest(c,last);
     return async () => {
-        if (!valid()) return [];
-        const old = sceneCache.get(last);
-        if (old?.valid()) return old.lines;
-        const lines = requestIdeas(c,valid).then(options => options.map(o => o.ru?.trim() || o.en.trim())).catch(() => {
-            if (sceneCache.get(last)?.lines === lines) sceneCache.delete(last);
-            return [];
-        });
-        sceneCache.set(last,{valid,lines});
-        return lines;
+        try {
+            const lines = await load();
+            return valid() ? lines.map(o => o.ru?.trim() || o.en.trim()) : [];
+        } catch (e) { log('ideas failed', e); return []; }
     };
 }
 
@@ -325,24 +362,24 @@ async function loadIdeas(force = false) {
     const id = lastMesId();
     const last = c.chat?.[id];
     if (!last || last.is_user || last.is_system) return;
-    if (!force && $('#ec-ideas').children().length) return;
+    if (!force && ($('#ec-ideas').children().length || $('#send_textarea').val()?.trim())) return;
     const ss = stageSettings();
     if (!hasHelper(ss)) { if (force) toast().info('Выберите служебную модель в «Сцена и оформление»'); return; }
     clearIdeas();
     const version = ideasVersion;
-    const chat = c.chat, chatId = c.getCurrentChatId?.(), swipe = last.swipe_id, source = last.mes;
-    const current = () => version === ideasVersion && ctx().chat === chat && ctx().getCurrentChatId?.() === chatId && chat.at(-1) === last
-        && last.swipe_id === swipe && last.mes === source && S().ideas !== 'off';
+    const {load,valid} = ideaRequest(c,last);
+    const current = () => version === ideasVersion && valid();
     ensureIdeasBar();
-    $('#ec-ideas').addClass('ec-show').html('<div class="ec-idea ec-loading"><i class="fa-solid fa-lightbulb fa-beat-fade"></i> Думаю над вариантами…</div>');
+    if (force) $('#ec-ideas').addClass('ec-show').html('<div class="ec-idea ec-loading">Подбираю реплики…</div>');
     try {
-        const usable = await requestIdeas(c,current);
-        if (current()) sceneCache.set(last,{valid:current, lines:usable.map(o => o.ru?.trim() || o.en.trim())});
+        const usable = await load();
         if (!current()) return;
+        if (!force && ($('#send_textarea').val()?.trim() || !$('#ec-quick').prop('hidden'))) return;
         renderIdeas(usable.slice(0, 3),current);
     } catch (e) {
         if (!current()) return;
         log('ideas failed', e);
+        if (!force) return;
         $('#ec-ideas').html(`<div class="ec-idea ec-loading">Не получилось: ${escapeHtml(e.message || e)}</div>`);
         ideasTimer = setTimeout(clearIdeas, 3000);
     }
@@ -416,20 +453,23 @@ export async function init() {
     bindGestures();
     ensureSheet();
     ensureIdeasBar();
-    if (shell()) document.body.classList.add('ec-gesture-ui');
+    document.body.classList.toggle('ec-gesture-ui', shell() && S().gestures);
 
+    $('#send_textarea').on('input.ecIdeas', function () {
+        if (this.value.trim() && $('#ec-ideas').hasClass('ec-show')) clearIdeas();
+    });
     ev.on(et.MESSAGE_RECEIVED, (_id, type) => {
         clearIdeas();
-        if (type === 'impersonate') return;
+        if (['impersonate','extension'].includes(type)) return;
         if (S().ideas === 'auto') ideasTimer = setTimeout(() => loadIdeas(false), 400);
     });
-    for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.GENERATION_STARTED]) if (e) ev.on(e, () => { closeQuick(); clearIdeas(); });
+    for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.GENERATION_STARTED]) if (e) ev.on(e, () => { closeActions(); closeQuick(); clearIdeas(); });
 
     document.addEventListener('et-settings-refresh', () => {
         const $body = $('#et-sheet-stage .et-sheet-body .et-settings, #elephant_stage_settings .et-settings').first();
         if ($body.length && !$body.find('#ec_settings').length) $body.find('.et-group').first().after(settingsHtml());
     });
-    $(document).on('change', '#ec_gestures', function () { S().gestures = this.checked; c.saveSettingsDebounced(); });
+    $(document).on('change', '#ec_gestures', function () { S().gestures = this.checked; document.body.classList.toggle('ec-gesture-ui', shell() && this.checked); c.saveSettingsDebounced(); });
     $(document).on('change', '#ec_ideas', function () {
         S().ideas = this.value;
         c.saveSettingsDebounced();

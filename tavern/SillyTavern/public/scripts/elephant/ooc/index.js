@@ -1,3 +1,4 @@
+import { watchMessages } from '../chat/background.js';
 import { recordChanges, writeBackup, readBackup, prepareRestore } from './backup.js';
 import { collectProposals } from './proposal.js';
 import { getOneCharacter, select_selected_character } from '../../../script.js';
@@ -23,6 +24,19 @@ let latestPrompt = null;
 let activeBooks = new Set();
 let review;
 const reviewedRequests = new WeakMap();
+let pendingReview;
+function setReview(value) {
+    pendingReview = value;
+    document.getElementById('ec-quick-btn')?.toggleAttribute('data-ooc-ready', Boolean(value));
+}
+
+function checkReview() {
+    if (pendingReview && (!enabled() || !pendingReview.valid())) {
+        if (review?.open && review.dataset.automatic) review.close();
+        setReview(null);
+    }
+}
+
 
 const cardFields = { description: 'Описание', personality: 'Характер', scenario: 'Сценарий', mes_example: 'Примеры диалога', system_prompt: 'Системный промпт', post_history_instructions: 'Инструкции после истории' };
 
@@ -260,11 +274,13 @@ async function importChanges(file) {
     } finally { busy = false; }
 }
 
-async function propose(request, automatic, targetAnswer) {
+async function propose(request, automatic, targetAnswer, requestMessage) {
     if (!enabled() || busy || !request.trim()) return;
     if (!hasHelper(helper())) { if (!automatic) toast().warning('Подключите служебную модель.'); return; }
     const chat = scope();
     const last = ctx().chat.at(-1);
+    const anchored = watchMessages(ctx, [last, targetAnswer, requestMessage], { atEnd:!automatic });
+    const valid = () => scope() === chat && anchored();
     busy = true;
     try {
         const sources = await collect();
@@ -281,16 +297,20 @@ async function propose(request, automatic, targetAnswer) {
             request, automatic, answer: targetAnswer?.mes?.slice(0, 12_000), recent: recentMessages(12),
             instructionsSent,
         }, Array.from(originals, ([id, source]) => ({ id, ...source })), (prompt, budget) => {
-            if (scope() !== chat || !enabled() || ctx().chat.at(-1) !== last) throw new Error('ooc-editor-stale');
+            if (!valid() || !enabled()) throw new Error('ooc-editor-stale');
             return callHelper(helper(), SYSTEM, prompt, budget, { json: true, requireComplete: true });
         });
-        if (scope() !== chat || !enabled() || ctx().chat.at(-1) !== last) return;
+        if (!valid() || !enabled()) return;
         const edits = buildEdits(proposal, originals);
-        if (edits.length) openPromptEditor({ edits, reason: String(proposal.reason ?? ''), anchor: last, canRegenerate: !automatic });
+        if (edits.length) {
+            const ready = { edits, reason:String(proposal.reason ?? ''), anchor:last, canRegenerate:!automatic, valid };
+            if (automatic && document.getElementById('ec-quick-btn')) setReview(ready);
+            else openPromptEditor(ready);
+        }
         else if (!automatic) toast().info(String(proposal.reason || 'Подходящих правок нет.'));
     } catch (error) {
         console.warn('[Elephant OOC] proposal failed', error);
-        if (scope() === chat && error?.message !== 'ooc-editor-stale') toast().warning('Не удалось получить полный ответ редактора. Проверьте лимиты подключённой модели.');
+        if (!automatic && scope() === chat && error?.message !== 'ooc-editor-stale') toast().warning('Не удалось получить полный ответ редактора. Проверьте лимиты подключённой модели.');
     } finally {
         busy = false;
     }
@@ -310,11 +330,15 @@ function compactSentInstructions(messages, savedText) {
 }
 
 export function openPromptEditor(proposal) {
+    checkReview();
+    if (!proposal && pendingReview) proposal = pendingReview;
     if (!proposal && busy) { toast().info('Редактор выполняет запрос.'); return; }
     review?.close();
     const dialog = node('dialog');
     review = dialog;
-    dialog.style.cssText = 'width:min(92vw,680px);max-height:85dvh;overflow:auto;background:var(--SmartThemeBlurTintColor,#202127);color:var(--SmartThemeBodyColor,#eee);border:1px solid #777;border-radius:14px;padding:16px';
+    dialog.className = 'ec-ooc';
+    dialog.setAttribute('aria-label', 'Инструкции OOC');
+    if (proposal && proposal === pendingReview) dialog.dataset.automatic = 'true';
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog);
     const button = (label, action) => {
@@ -325,7 +349,11 @@ export function openPromptEditor(proposal) {
         dialog.append(el);
         return el;
     };
-    dialog.append(node('h3', 'Редактор инструкций OOC'));
+    const header = node('header');
+    const close = button('×', () => dialog.close());
+    close.setAttribute('aria-label','Закрыть');
+    header.append(node('h3', proposal ? 'Проверить правки' : 'Инструкции OOC'),close);
+    dialog.append(header);
     if (proposal) {
         const chat = scope();
         const summary = node('p', proposal.reason);
@@ -344,9 +372,16 @@ export function openPromptEditor(proposal) {
         });
         const commit = async regenerate => {
             if (busy || (!enabled() && !proposal.imported) || scope() !== chat) return;
+            if (proposal.valid && !proposal.valid()) {
+                checkReview();
+                dialog.close();
+                toast().info('Исходное сообщение изменилось. Запроси правки заново.');
+                return;
+            }
             busy = true;
             try {
                 const result = await apply(selections.filter(({ check }) => check.checked).map(({ edit }) => edit));
+                if (pendingReview === proposal) setReview(null);
                 dialog.close();
                 if (result.done.length && !result.errors.length && regenerate && ctx().chat.at(-1) === proposal.anchor && scope() === chat) {
                     await ctx().generate('regenerate');
@@ -358,7 +393,10 @@ export function openPromptEditor(proposal) {
         };
         if (selections.length) button('Применить', () => void commit(false));
         if (proposal.canRegenerate && proposal.anchor && !proposal.anchor.is_user) button('Применить и пересоздать последний ответ', () => void commit(true));
-        button('Отказаться', () => dialog.close());
+        button('Отказаться', () => {
+            if (pendingReview === proposal) setReview(null);
+            dialog.close();
+        });
     } else {
         const toggle = node('label');
         const check = node('input');
@@ -367,6 +405,9 @@ export function openPromptEditor(proposal) {
         check.onchange = () => { settings().enabled = check.checked; ctx().saveSettingsDebounced(); };
         toggle.append(check, ' Предлагать правки из OOC');
         dialog.append(toggle);
+        const sources = node('details');
+        sources.append(node('summary', 'Дополнительные источники'));
+        dialog.append(sources);
         for (const [key, title] of [
             ['editCards', 'Разрешить правки карточек персонажей'],
             ['editLore', 'Разрешить правки лорбуков'],
@@ -378,7 +419,7 @@ export function openPromptEditor(proposal) {
             input.checked = settings()[key] === true;
             input.onchange = () => { settings()[key] = input.checked; ctx().saveSettingsDebounced(); };
             label.append(input, ' ' + title);
-            dialog.append(label);
+            sources.append(label);
         }
         const input = node('textarea');
         input.placeholder = 'Какое правило изменить?';
@@ -399,15 +440,16 @@ export function openPromptEditor(proposal) {
             void importChanges(file);
         };
         dialog.append(backup);
-        button('Экспорт правок', exportChanges);
-        button('Импорт правок', () => backup.click());
+        const history = node('details');
+        history.append(node('summary','История и перенос правок'),
+            button('Экспорт правок', exportChanges), button('Импорт правок', () => backup.click()));
+        dialog.append(history);
         const last = settings().history?.at(-1);
-        if (last) button('Отменить последнее изменение', async () => {
+        if (last) history.append(button('Отменить последнее изменение', async () => {
             if (busy) return;
             busy = true;
             try { await apply(last.edits, true); dialog.close(); } finally { busy = false; }
-        });
-        button('Закрыть', () => dialog.close());
+        }));
     }
     dialog.showModal();
 }
@@ -415,7 +457,11 @@ export function openPromptEditor(proposal) {
 export function initOoc() {
     const c = ctx();
     const events = c.eventTypes;
+    for (const event of [events.MESSAGE_UPDATED, events.MESSAGE_DELETED, events.MESSAGE_EDITED, events.MESSAGE_SWIPED]) {
+        if (event) c.eventSource.on(event,checkReview);
+    }
     c.eventSource.on(events.CHAT_CHANGED, () => {
+        setReview(null);
         latestPrompt = null;
         activeBooks = new Set();
         review?.close();
@@ -444,6 +490,6 @@ export function initOoc() {
         if (busy || reviewedRequests.get(previous) === previous.mes) return;
         reviewedRequests.set(previous, previous.mes);
         const answer = chat.slice(0, chat.indexOf(previous)).findLast(message => !message.is_user && !message.is_system);
-        void propose(previous.mes.slice(match[0].length), true, answer);
+        void propose(previous.mes.slice(match[0].length), true, answer, previous);
     });
 }

@@ -13,7 +13,7 @@ import { SECRET_KEYS, secret_state } from '../../secrets.js';
 
 const $ = (...a) => globalThis.jQuery(...a);
 const MODULE = 'elephant_cost';
-const DEFAULTS = { show: true, dailyLimit: 1 };
+const DEFAULTS = { show: false, dailyLimit: 1 };
 const DAY_KEY = 'et-cost-day';
 const SETTLE_MS = 40_000;
 
@@ -116,16 +116,19 @@ function recordCost(t, balanceNow) {
     ctx().saveChat?.();
 }
 
-async function onGenerationStarted(type, _opts, dryRun) {
+function onGenerationStarted(type, _opts, dryRun) {
     if (dryRun || type === 'quiet') return;
     clearTimers();
     const previous = turn;
     const c = ctx();
     const next = turn = { chat:c.chat, chatId:c.getCurrentChatId?.(), mesId:null };
-    const b = await readBalance();
-    if (turn !== next || !sameChat(next)) return;
-    recordCost(previous, b);
-    next.start = b;
+    // Generation starts immediately. A sample that arrives after a very short
+    // reply could include its cost already, so don't charge it to the prior turn.
+    void readBalance().then(b => {
+        if (turn !== next || !sameChat(next) || next.message) return;
+        next.start = b;
+        recordCost(previous, b);
+    }).catch(error => log('balance sample failed', error));
 }
 
 function onReplyReady(mesId) {

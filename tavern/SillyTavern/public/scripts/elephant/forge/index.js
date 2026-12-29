@@ -421,7 +421,7 @@ function renderPreview() {
 }
 
 function addHubTile() {
-    const $tiles = $('#et-sheet-hub .et-tiles');
+    const $tiles = $('#et-sheet-hub .et-hub-library');
     if (!$tiles.length || $tiles.find('[data-ef-tile]').length) return;
     const $t = $('<button class="et-tile" data-ef-tile><i class="fa-solid fa-user-plus"></i><span>Создать персонажа</span></button>');
     $t.on('click', () => { globalThis.ElephantStage?.closeSheets?.(true); open(); });

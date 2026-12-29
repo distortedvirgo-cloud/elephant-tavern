@@ -10,6 +10,7 @@ const SURPRISE = 'Choose a different item the player can directly use right now,
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 let dialog;
+let openedChat;
 let artifactHost;
 let interaction;
 let renderedItem;
@@ -23,6 +24,14 @@ let chatVersion = 0;
 let autoTimer;
 let revealTimer;
 let showingDescription = false;
+const seenOffers = new WeakSet();
+
+// The helper can finish while the player is writing or using another sheet.
+// Only an explicit open may move focus into the item or start its reveal.
+function markReady(state) {
+    const fresh = state.status === 'proposed' && state.proposal && !seenOffers.has(state.proposal);
+    document.getElementById('ec-quick-btn')?.toggleAttribute('data-ea-ready', Boolean(fresh));
+}
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -68,6 +77,8 @@ function ensureDialog() {
 function showDialog() {
     ensureDialog();
     if (dialog.open) return;
+    const c = ctx();
+    openedChat = { metadata: c.chatMetadata, id: c.getCurrentChatId?.() };
     returnFocus = document.activeElement;
     dialog.showModal();
 }
@@ -91,12 +102,23 @@ function closeArtifact(restoreFocus = true) {
         target?.focus({ preventScroll: true });
     }
     returnFocus = undefined;
+    openedChat = undefined;
     return true;
 }
 
 function render(state = getArtifactState()) {
     if (!dialog?.open || revealTimer) return;
+    // Store reconciliation can precede the CHAT_CHANGED listener below.
+    const c = ctx();
+    if (openedChat.metadata !== c.chatMetadata || openedChat.id !== c.getCurrentChatId?.()) {
+        closeArtifact(false);
+        return;
+    }
     const source = replacing ? state.proposal : state.active || state.proposal;
+    if (source && source === state.proposal) {
+        seenOffers.add(source);
+        markReady(state);
+    }
     requestItemTranslation(source, render);
     const item = displayItem(source);
     if (state.active && !replacing && item.id === renderedItem?.id && item.pageId === renderedItem.pageId
@@ -105,7 +127,8 @@ function render(state = getArtifactState()) {
         && Boolean(state.proposal) === Boolean(renderedItem.proposal)) return;
     const previousAction = dialog.contains(document.activeElement)
         ? document.activeElement.dataset.artifactAction : undefined;
-    const editing = document.activeElement?.id === 'ea-revision';
+    const editor = document.activeElement?.id === 'ea-revision' ? document.activeElement : null;
+    const selection = editor && [editor.selectionStart, editor.selectionEnd, editor.selectionDirection];
     const panel = element('section', 'ea-panel');
     const close = button('close', '×', 'ea-close');
     close.setAttribute('aria-label', 'Закрыть');
@@ -151,41 +174,50 @@ function render(state = getArtifactState()) {
         revision = '';
     }
     renderedProposal = item?.id;
-    const seal = element('div', 'ea-seal');
-    seal.setAttribute('aria-hidden', 'true');
-    const icon = element('i', 'fa-solid fa-gem');
-    seal.append(icon);
-    panel.append(seal, heading);
-    if (item?.description) panel.append(element('p', 'ea-description', item.description));
-    if (item?.utility) panel.append(element('p', 'ea-utility', item.utility));
+    const busy = state.status === 'generating';
+    if (revising) {
+        heading.textContent = replacing ? 'Заменить предмет' : 'Указать предмет';
+        panel.classList.add('ea-panel-edit');
+    } else if (item) {
+        const seal = element('div', 'ea-seal');
+        seal.setAttribute('aria-hidden', 'true');
+        seal.append(element('i', 'fa-solid fa-gem'));
+        panel.append(seal);
+    } else heading.textContent = 'Сюжетный предмет';
+    panel.append(heading);
+    if (!revising && item?.description) panel.append(element('p', 'ea-description', item.description));
+    if (!revising && item?.utility) panel.append(element('p', 'ea-utility', item.utility));
     if (item && state.proof?.quote && !revising) {
         const proof = element('details', 'ea-proof');
         proof.append(element('summary', '', state.proof.inventory ? 'В инвентаре игрока' : 'Откуда предмет у игрока'),
             element('p', '', state.proof.quote));
         panel.append(proof);
     }
-    const busy = state.status === 'generating';
     const status = element('p', 'ea-status');
     status.setAttribute('role', 'status');
-    if (busy) status.textContent = item || replacing ? 'Готовится новый предмет…' : 'Проверяю доступные предметы…';
-    else if (!state.helperAvailable) status.textContent = 'Для создания артефакта подключите служебную модель в «Сцена и оформление».';
+    if (busy) status.textContent = 'Ищу предмет в сцене. Можно закрыть окно.';
+    else if (state.updating) status.textContent = 'Обновляю предмет по событиям сцены…';
+    else if (!state.canAccept) status.textContent = 'Дождитесь ответа в чате.';
+    else if (!state.helperAvailable && (!item || revising)) status.textContent = 'Для поиска подключите служебную модель в «Сцена и оформление».';
     else if (state.error) status.textContent = state.error;
-    else if (state.status === 'unavailable') status.textContent = 'Сейчас в сцене нет подходящего предмета в прямом доступе.';
+    else if (state.status === 'unavailable' && !revising) status.textContent = 'Сейчас у вас нет подходящего предмета.';
+    else if (!item && !revising) status.textContent = 'Можно найти предмет, который уже доступен вашему герою.';
     if (status.textContent) panel.append(status);
 
     const actions = element('div', 'ea-actions');
-    if (item) {
+    if (busy) {
+        actions.append(button('close', 'Вернуться в чат'));
+    } else if (item) {
         const keep = button('keep', replacing ? 'Подтвердить замену' : 'Оставить', 'ea-primary');
         const change = button('change', 'Изменить');
         const later = replacing ? button('current', 'К текущему предмету') : button('later', 'Позже');
         keep.disabled = !state.canAccept;
         change.disabled = !state.canAccept || !state.helperAvailable;
         change.setAttribute('aria-expanded', String(revising));
-        later.disabled = busy;
         actions.append(keep, change, later);
         if (state.canRevert) {
             const revert = button('revert', 'Вернуть прежний вариант');
-            revert.disabled = busy;
+            revert.disabled = !state.canAccept;
             actions.append(revert);
         }
     } else if (replacing) {
@@ -193,19 +225,19 @@ function render(state = getArtifactState()) {
     } else {
         const create = state.error || state.status === 'error'
             ? button('retry', 'Повторить', 'ea-primary') : button('create', 'Проверить сцену', 'ea-primary');
-        create.disabled = busy;
-        actions.append(create);
-        if (state.helperAvailable && !busy) {
+        create.disabled = !state.canAccept;
+        if (state.helperAvailable) {
+            actions.append(create);
             const hint = button('change', 'Указать предмет');
             hint.setAttribute('aria-expanded', String(revising));
             actions.append(hint);
         }
     }
-    panel.append(actions);
+    if ((!revising || busy) && actions.childElementCount) panel.append(actions);
     let input;
-    if (revising) {
+    if (revising && !busy) {
         const form = element('form', 'ea-change');
-        const label = element('label', '', replacing ? 'Какой доступный предмет выбрать?' : 'Какой предмет искать в сцене?');
+        const label = element('label', '', 'Опишите предмет, который сейчас у вашего героя.');
         label.htmlFor = 'ea-revision';
         input = element('textarea', 'ea-revision');
         input.id = 'ea-revision';
@@ -213,23 +245,24 @@ function render(state = getArtifactState()) {
         input.maxLength = 500;
         input.required = true;
         input.value = revision;
-        input.disabled = busy;
-        const submit = button('revise', 'Предложить вариант');
+        const submit = button('revise', 'Проверить и предложить', 'ea-primary');
         submit.type = 'submit';
         submit.disabled = !state.canAccept || !state.helperAvailable;
         const surprise = button('surprise', 'Другой доступный');
-        surprise.disabled = busy;
+        surprise.disabled = submit.disabled;
         const choices = element('div', 'ea-actions');
         choices.append(submit);
         if (item && !replacing) choices.append(surprise);
+        choices.append(button(replacing && !item ? 'current' : 'change', 'Отмена'));
         form.append(label, input, choices);
         panel.append(form);
     }
     dialog.replaceChildren(panel);
-    const nextFocus = (editing && !input?.disabled && input)
+    const nextFocus = (selection && input)
         || (previousAction && dialog.querySelector(`[data-artifact-action="${previousAction}"]:enabled`))
         || heading;
     nextFocus.focus({ preventScroll: true });
+    if (selection && input) input.setSelectionRange(...selection);
 }
 
 function handleClick(event) {
@@ -267,7 +300,15 @@ function handleClick(event) {
             render();
             dialog.querySelector('.ea-info')?.focus({ preventScroll: true });
             break;
-        case 'keep': void acceptArtifact().then(accepted => { if (accepted) closeArtifact(); }); break;
+        case 'keep': {
+            const proposal = getArtifactState().proposal;
+            if (!proposal) break;
+            // The snapshot is committed before the async save. Never let a late save
+            // close a dialog the player has since opened in another chat.
+            void acceptArtifact();
+            if (getArtifactState().active?.id === proposal.id) closeArtifact();
+            break;
+        }
         case 'later': void deferArtifact(); closeArtifact(); break;
         case 'revert': void revertArtifact(); break;
         case 'change':
@@ -321,21 +362,27 @@ function reveal() {
 
 export function openArtifact() {
     if (!canOpenArtifact() || document.querySelector('#ew-overlay:not(.ew-out)')) return;
+    const state = reconcileArtifact();
+    if (dialog?.open) return;
+    if (!state.active && state.proposal && state.status === 'proposed' && !seenOffers.has(state.proposal)) {
+        seenOffers.add(state.proposal);
+        markReady(state);
+        reveal();
+        return;
+    }
     showDialog();
-    render(reconcileArtifact());
+    render(state);
 }
 
 function queueAutomaticProposal() {
     clearTimeout(autoTimer);
     if (!ready || !canOpenArtifact() || document.querySelector('#ew-overlay:not(.ew-out)')) return;
     const version = chatVersion;
-    autoTimer = setTimeout(async () => {
+    autoTimer = setTimeout(() => {
+        if (version !== chatVersion || document.hidden || dialog?.open || !canOpenArtifact()
+            || document.querySelector('#ew-overlay:not(.ew-out)')) return;
         const state = reconcileArtifact();
-        if (!state.autoEligible || !state.helperAvailable || dialog?.open) return;
-        await proposeArtifact();
-        if (version !== chatVersion || !canOpenArtifact() || dialog?.open
-            || document.querySelector('#ew-overlay:not(.ew-out)') || !getArtifactState().proposal) return;
-        reveal();
+        if (state.autoEligible) void proposeArtifact();
     }, 400);
 }
 
@@ -361,7 +408,12 @@ export function initArtifact() {
     }
     window.addEventListener('elephant-inventory-changed', queueAutomaticProposal);
     window.addEventListener('online', queueAutomaticProposal);
-    window.addEventListener(ARTIFACT_UPDATED, () => render());
+    document.addEventListener('visibilitychange', queueAutomaticProposal);
+    window.addEventListener(ARTIFACT_UPDATED, event => {
+        const state = event.detail || getArtifactState();
+        markReady(state);
+        render(state);
+    });
     reducedMotion.addEventListener('change', () => {
         if (reducedMotion.matches) finishReveal();
     });

@@ -54,7 +54,9 @@ function rawCharacter() {
 }
 
 function withTimeout(promise, ms) {
-    return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('director timeout')), ms))]);
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('director timeout')), ms); });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 // ------------------------------------------------------------------ toolbox
@@ -69,7 +71,8 @@ export function arsenalFor(ch = currentCharacter()) {
     return own || null;
 }
 
-let arsenalBusy = null;
+const arsenalBusy = new Map();
+const cardInput = ch => [`Name: ${ch.name}`, ch.description, ch.personality, ch.scenario].filter(Boolean).join('\n\n').slice(0, 6000);
 export async function ensureArsenal({ force = false } = {}) {
     const ch = currentCharacter();
     if (!ch || ch.group) return null;
@@ -77,17 +80,26 @@ export async function ensureArsenal({ force = false } = {}) {
         const have = arsenalFor(ch);
         if (have) return have;
     }
-    if (arsenalBusy) return arsenalBusy;
-    arsenalBusy = (async () => {
-        const card = [`Name: ${ch.name}`, ch.description, ch.personality, ch.scenario].filter(Boolean).join('\n\n').slice(0, 6000);
+    // The main model can request the toolbox while the warm-up is in flight.
+    // Share that call only for this exact character and card revision.
+    const card = cardInput(ch);
+    const pending = arsenalBusy.get(ch.key);
+    if (pending?.card === card) return pending.promise;
+    const original = S().arsenal[ch.key];
+    const promise = (async () => {
         const out = await withTimeout(callHelper(helperSettings(), ARSENAL_SYSTEM, card, 700, { json: true }), TIMEOUT_MS);
+        const active = currentCharacter();
+        if (!active || active.key !== ch.key || cardInput(active) !== card || S().arsenal[ch.key] !== original) return null;
         const parsed = parseArsenal(out);
         if (!parsed) throw new Error('arsenal: bad answer');
         S().arsenal[ch.key] = { ...parsed, source: 'auto' };
         ctx().saveSettingsDebounced();
         return S().arsenal[ch.key];
-    })().finally(() => { arsenalBusy = null; });
-    return arsenalBusy;
+    })().finally(() => {
+        if (arsenalBusy.get(ch.key)?.promise === promise) arsenalBusy.delete(ch.key);
+    });
+    arsenalBusy.set(ch.key, { card, promise });
+    return promise;
 }
 
 // ------------------------------------------------------------------ planning
@@ -104,11 +116,11 @@ function active() {
     return s.enabled && ch && !ch.group && m && !m.off && hasHelper(helperSettings());
 }
 
-async function plan(ui) {
+async function plan(ui, m, current) {
     const c = ctx();
     const ch = currentCharacter();
-    const m = meta();
     const toolbox = await ensureArsenal().catch((e) => { log('arsenal failed', e); return null; });
+    if (!current()) return null;
     const input = buildDirectorInput({
         name: ch.name,
         userName: c.name1,
@@ -126,8 +138,11 @@ async function plan(ui) {
     return parsePlan(out);
 }
 
+let planVersion = 0;
+
 /** Runs from ElephantCore.beforeGenerate, between memory and the game engine. */
 export async function beforeGenerate(_chat, _contextSize, _abort, type) {
+    const version = ++planVersion;
     try {
         if (!active() || ['quiet', 'impersonate'].includes(type)) { setIntent(''); return; }
         const c = ctx();
@@ -147,12 +162,20 @@ export async function beforeGenerate(_chat, _contextSize, _abort, type) {
         if (ui !== chat.length - 1 && !['swipe', 'regenerate'].includes(type)) { setIntent(''); return; }
 
         const m = meta();
-        // A swipe re-plans from the state before this turn's plan.
-        if (rec?.before) Object.assign(m, structuredClone(rec.before));
-        const before = structuredClone(m);
-        const p = await plan(ui);
-        if (!p) { setIntent(''); return; }
-        applyPlan(m, p, ui);
+        // A swipe is planned from the old snapshot. Do not rewind shared state
+        // until a valid plan has arrived for this exact branch.
+        const before = structuredClone(rec?.before ?? m);
+        const chatId = c.getCurrentChatId?.();
+        const original = userMsg.mes;
+        const last = chat.at(-1);
+        const swipe = last?.swipe_id;
+        const current = () => version === planVersion && ctx().getCurrentChatId?.() === chatId
+            && ctx().chat === chat && chat[ui] === userMsg && userMsg.mes === original
+            && chat.at(-1) === last && last?.swipe_id === swipe && meta() === m && active();
+        setIntent('');
+        const p = await plan(ui, before, current);
+        if (!p || !current()) return;
+        Object.assign(m, applyPlan(structuredClone(before), p, ui));
         userMsg.extra.elephant_director = { plan: p, before };
         setIntent(intentBlock(p, name, c.name1));
         c.saveMetadataDebounced?.();
@@ -160,7 +183,7 @@ export async function beforeGenerate(_chat, _contextSize, _abort, type) {
         log('director', p);
     } catch (e) {
         log('director failed', e);
-        setIntent('');
+        if (version === planVersion) setIntent('');
     }
 }
 
@@ -203,6 +226,7 @@ function settingsHtml() {
 }
 
 function refreshSettings() {
+    if (!globalThis.jQuery) return;
     const $body = $('#et-sheet-stage .et-sheet-body .et-settings, #elephant_stage_settings .et-settings').first();
     if (!$body.length) return;
     const focused = document.activeElement?.id === 'ed_arsenal';
@@ -227,10 +251,13 @@ export async function init() {
     const et = c.eventTypes ?? c.event_types;
     globalThis.ElephantCore = { ...(globalThis.ElephantCore || {}), director: { ensureArsenal, arsenalFor, beforeGenerate } };
 
+    let warmup;
     ev.on(et.CHAT_CHANGED, () => {
+        planVersion++;
+        clearTimeout(warmup);
         setIntent('');
         // Prepare the toolbox while the user reads, so the first reply isn't slower.
-        if (active()) setTimeout(() => ensureArsenal().catch(() => {}), 1500);
+        if (active()) warmup = setTimeout(() => { if (active()) ensureArsenal().catch(() => {}); }, 1500);
     });
     document.addEventListener('et-settings-refresh', () => setTimeout(refreshSettings, 0));
 
@@ -253,13 +280,13 @@ export async function init() {
         const label = this.innerHTML;
         this.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Составляю…';
         try {
-            delete S().arsenal[ch.key];
             const a = await ensureArsenal({ force: true });
+            if (!a || currentCharacter()?.key !== ch.key) return;
             a.edited = true; // asked for explicitly: wins over the card's own list
             c.saveSettingsDebounced();
             $('#ed_arsenal').val(arsenalText(a));
         } catch (e) {
-            toast().error(String(e.message || e));
+            if (currentCharacter()?.key === ch.key) toast().error(String(e.message || e));
         } finally {
             this.disabled = false;
             this.innerHTML = label;

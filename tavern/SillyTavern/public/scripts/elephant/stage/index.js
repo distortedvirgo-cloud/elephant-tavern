@@ -200,7 +200,8 @@ function menuHeading(title) {
 }
 
 function buildHub() {
-    const destinations = ['chars', 'persona', 'memory', 'scene', 'stage', 'lore'];
+    const destinations = ['chars','scene','memory','stage'];
+    const library = ['persona','lore'];
     const sections = SECTIONS.filter(s => !s.appOnly || inApp());
     const tile = s => `<button class="et-tile" data-et-act="section" data-et-section="${s.id}">
         <i class="fa-solid ${s.icon}"></i><span>${s.label}</span></button>`;
@@ -214,6 +215,9 @@ function buildHub() {
                     <button class="et-pill" data-et-act="chatlist"><i class="fa-solid fa-clock-rotate-left"></i> Чаты</button>
                 </div>
                 <div class="et-tiles">${sections.filter(s => destinations.includes(s.id)).map(tile).join('')}</div>
+                <details class="et-menu-group"><summary>Создание, персона и лор</summary>
+                    <div class="et-menu-settings et-hub-library">${sections.filter(s => library.includes(s.id)).map(tile).join('')}</div>
+                </details>
                 <details class="et-menu-group"><summary>Действия с чатом</summary>
                 <div class="et-hub-quick">
                     <button class="et-pill" data-et-act="stopt" data-opt="option_continue"><i class="fa-solid fa-forward"></i> Продолжить</button>
@@ -225,7 +229,7 @@ function buildHub() {
                 </div>
                 </details>
                 <details class="et-menu-group"><summary>Настройки таверны</summary>
-                    <div class="et-menu-settings">${sections.filter(s => !destinations.includes(s.id)).map(tile).join('')}</div>
+                    <div class="et-menu-settings">${sections.filter(s => !destinations.includes(s.id) && !library.includes(s.id)).map(tile).join('')}</div>
                 </details>
                 <button type="button" class="et-hub-cost" data-et-act="section" data-et-section="stage"></button>
             </div>
@@ -290,6 +294,8 @@ function openSheet(name) {
     if (name === 'scene') renderSceneSheet();
     if (name === 'app') renderAppSheet();
     if (name === 'hub') {
+        el.querySelectorAll('.et-menu-group').forEach(group => { group.open = false; });
+        el.querySelector('.et-sheet-body').scrollTop = 0;
         markHub();
         const cost = globalThis.ElephantCore?.cost;
         if (cost) {
@@ -448,7 +454,12 @@ function handleBack() {
 
 function markHub() {
     const offline = $('#send_form').hasClass('no-connection');
-    $('.et-tile[data-et-section="api"]').toggleClass('et-attn', offline);
+    const api = document.querySelector('#et-sheet-hub [data-et-section="api"]');
+    if (api) {
+        api.classList.toggle('et-attn', offline);
+        const heading = api.closest('details')?.querySelector('summary');
+        if (heading) heading.textContent = offline ? 'Подключение и настройки' : 'Настройки таверны';
+    }
 }
 
 // ------------------------------------------------------------------ actions
@@ -494,6 +505,7 @@ async function onAction(e) {
             const sec = SECTIONS.find(s => s.id === el.dataset.etSection);
             if (sec?.id === 'chars') return openSheet('chars');
             closeSheets(true);
+            if (el.classList.contains('et-hub-cost')) return openStageSettings('#ecost_settings');
             if (sec?.action) return sec.action();
             if (sec?.drawer) return openDrawer(sec.drawer, sec.then);
             return;
@@ -541,7 +553,7 @@ function updateHeader() {
     else $ava.removeAttr('src').hide();
     $h.toggleClass('et-no-char', !ch);
     $h.find('.et-scene').text(ch ? describeScene(scene) : '');
-    $h.find('.et-hb-cam').toggleClass('et-busy', Boolean(imageBusy)).toggle(Boolean(ch));
+    $h.find('.et-hb-cam').toggleClass('et-busy', Boolean(imageBusy)).attr('aria-label', imageBusy ? 'Отменить генерацию картинки' : 'Картинка сцены').toggle(Boolean(ch));
 }
 
 function renderSceneSheet() {
@@ -712,11 +724,22 @@ function lastCharMessageId() {
 
 let sceneSeq = 0;
 
+// A delayed classifier or translation can outlive the original swipe.
+function sceneTarget(id) {
+    const c = ctx();
+    const chatId = c.getCurrentChatId?.();
+    const msg = c.chat?.[id];
+    const text = msg?.mes, swipe = msg?.swipe_id;
+    return () => msg && chatId === ctx().getCurrentChatId?.() && ctx().chat?.[id] === msg
+        && msg.mes === text && msg.swipe_id === swipe && lastCharMessageId() === id;
+}
+
 async function readScene(mesId, { force = false } = {}) {
     const c = ctx();
     const msg = c.chat?.[mesId];
     if (!msg || msg.is_user) return;
     const data = chatData();
+    const valid = sceneTarget(mesId);
     const before = scene;
     const quick = heuristicScene(msg.mes, before);
     const s = S();
@@ -725,6 +748,7 @@ async function readScene(mesId, { force = false } = {}) {
     const smarter = Boolean(globalThis.ElephantGame?.ownsScene?.()) || (s.sceneLLM && hasHelper(s));
     if (!smarter || globalThis.ElephantGame?.ownsScene?.()) {
         await whenRevealed();
+        if (!valid()) return;
         if (!smarter) applyScene(quick, { events: false });
         playEvents(quick.events, mesId);
     }
@@ -745,7 +769,7 @@ async function readScene(mesId, { force = false } = {}) {
                 scenePrompt({ message: s.separateVoices !== false ? numberedLines(String(msg.mes).slice(0, 4000), 4000) : String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true, task: 'Оформление сцены' });
             const parsed = readReport(out, parseSceneJson);
             await whenRevealed();
-            if (ctx().chat?.[mesId] !== msg || msg.mes !== original || msg.swipe_id !== swipe) return;
+            if (!valid() || seq !== sceneSeq) return;
             if (parsed && seq === sceneSeq) {
                 const direction = instructions && cleanDirection(parsed.direction, original);
                 if (direction) {
@@ -768,6 +792,7 @@ async function readScene(mesId, { force = false } = {}) {
     } else {
         changed = quick.mood !== before.mood;
     }
+    if (!valid()) return;
     if (data) {
         data.scene = scene;
         c.saveMetadataDebounced?.();
@@ -777,7 +802,9 @@ async function readScene(mesId, { force = false } = {}) {
 
 /** A scene read by someone else (Elephant Game's reporter) for message mesId. */
 async function externalScene(raw, mesId) {
+    const valid = sceneTarget(mesId);
     await whenRevealed();
+    if (!valid()) return;
     const before = scene;
     const parsed = parseSceneJson(JSON.stringify(raw));
     if (!parsed) return;
@@ -847,55 +874,65 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
     const controller = new AbortController();
     imageBusy = controller;
     updateHeader();
-    const $mes = $(`#chat .mes[mesid="${mesId}"]`);
     const chatId = ctx().getCurrentChatId?.();
     const original = ctx().chat[mesId];
     const originalText = original?.mes;
     const swipe = original?.swipe_id;
+    const sameTarget = () => ctx().getCurrentChatId?.() === chatId && original && ctx().chat[mesId] === original
+        && original.mes === originalText && original.swipe_id === swipe;
     const checkTarget = () => {
-        if (controller.signal.aborted || ctx().getCurrentChatId?.() !== chatId || !original || ctx().chat[mesId] !== original || original.mes !== originalText || original.swipe_id !== swipe) {
+        if (controller.signal.aborted || !sameTarget() || (auto && (!im.enabled || im.auto === 'off'))) {
             throw new DOMException('aborted', 'AbortError');
         }
     };
-    const $pending = $('<div class="et-img-pending"><div class="et-shimmer"></div><span role="status">Подбираю кадр…</span><button class="et-x" aria-label="Отменить генерацию">✕</button></div>');
-    $pending.find('.et-x').on('click', () => controller.abort());
-    $mes.find('.mes_block').append($pending);
-    const chatEl = document.getElementById('chat');
-    if (chatEl && mesId === ctx().chat.length - 1 && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 400) {
-        chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: 'smooth' });
+    // The header camera remains the cancel control for automatic illustrations.
+    // Only a manually requested image gets a placeholder in the conversation.
+    let $pending;
+    if (!auto) {
+        const chatEl = document.getElementById('chat');
+        const atBottom = chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 80;
+        $pending = $('<div class="et-img-pending"><div class="et-shimmer"></div><span role="status">Подбираю кадр…</span><button class="et-x" aria-label="Отменить генерацию">✕</button></div>');
+        $pending.find('.et-x').on('click', () => controller.abort());
+        $(`#chat .mes[mesid="${mesId}"] .mes_block`).first().append($pending);
+        if (atBottom && mesId === ctx().chat.length - 1) chatEl.scrollTo({ top:chatEl.scrollHeight, behavior:'smooth' });
     }
 
     const data = chatData();
     try {
-        const built = await buildPrompt({ ...s, ...im, dna: s.dna, dnaTag: s.dnaTag, personaLook: s.personaLook, helperProfile: s.helperProfile, allowMainModel: s.allowMainModel }, mode, mesId);
+        const built = await buildPrompt({ ...s, ...im, dna: s.dna, dnaTag: s.dnaTag, personaLook: s.personaLook, helperProfile: s.helperProfile, allowMainModel: s.allowMainModel }, mode, mesId, checkTarget);
         const prompt = built.prompt;
         mode = built.mode; // "auto" resolves to pov or scene here
         checkTarget();
         const shot = { portrait: 'портрет', duo: 'кадр вдвоём', scene: 'общий план', pov: 'от первого лица' };
-        $pending.find('span').text('Рисую · ' + shot[mode]);
+        $pending?.find('span').text('Рисую · ' + shot[mode]);
         const size = im.size === 'auto' ? (mode === 'portrait' ? 'portrait' : 'landscape') : im.size;
         const result = await generateImage({ ...im, size }, prompt, mode, controller.signal);
         checkTarget();
-        $pending.find('span').text('Сохраняю иллюстрацию…');
-        const url = await attachToMessage(mesId, result.base64, result.prompt, mode, checkTarget);
+        $pending?.find('span').text('Сохраняю иллюстрацию…');
+        const url = await attachToMessage(mesId, result.base64, result.prompt, mode, checkTarget, { auto });
         checkTarget();
         if (data) {
             data.lastImageAt = mesId;
             data.imageCount = (data.imageCount ?? 0) + 1;
-            if (url && mode !== 'portrait') data.sceneImage = url;
+            if (url && mode !== 'portrait' && (!auto || mesId === lastCharMessageId())) data.sceneImage = url;
             ctx().saveMetadataDebounced?.();
         }
-        if (url && mode !== 'portrait') setBackdrop(url);
-        if (s.haptics) haptic('tick');
+        if (url && mode !== 'portrait' && (!auto || mesId === lastCharMessageId())) setBackdrop(url);
+        if (!auto && s.haptics) haptic('tick');
     } catch (e) {
-        if (e.name === 'AbortError') toast().info('Генерация отменена');
+        if (!sameTarget()) return;
+        if (e.name === 'AbortError') {
+            if (!auto) toast().info('Генерация отменена');
+        }
         else if (e.message === 'no-helper') toast().warning('Нужна служебная модель для промптов: выберите профиль в «Сцена и оформление» или в Elephant Memory');
         else { toast().error(e.message || String(e), 'Картинка'); log('image failed', e); }
         if (auto && data) data.lastImageAt = mesId; // do not retry on every message
     } finally {
-        $pending.remove();
-        imageBusy = null;
-        updateHeader();
+        $pending?.remove();
+        if (imageBusy === controller) {
+            imageBusy = null;
+            updateHeader();
+        }
     }
 }
 
@@ -948,7 +985,7 @@ function settingsNavigation(body) {
     update();
 }
 
-async function openStageSettings() {
+async function openStageSettings(section) {
     const body = document.querySelector('#et-sheet-stage .et-sheet-body');
     if (!body.dataset.ready) {
         body.innerHTML = await fetch(new URL('./settings.html', import.meta.url)).then(r => r.text());
@@ -958,7 +995,18 @@ async function openStageSettings() {
         bindSettings($(body));
     }
     refreshSettings($(body));
-    if (shellOn) openSheet('stage');
+    if (shellOn) {
+        openSheet('stage');
+        if (section) {
+            const group = body.querySelector(section);
+            if (!group) return;
+            group.dataset.open = 'yes';
+            const search = body.querySelector('.et-settings-search');
+            search.value = '';
+            search.dispatchEvent(new Event('input'));
+            body.scrollTop += group.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
+        }
+    }
     else {
         // Desktop: the same panel lives in the extensions drawer.
         openDrawer('#extensions-settings-button');
@@ -1121,6 +1169,9 @@ function onSettingChanged(key) {
 // ------------------------------------------------------------------ chat lifecycle
 
 function onChatChanged() {
+    imageBusy?.abort();
+    imageBusy = null;
+    sceneSeq++;
     playedEvents.clear();
     // Picking a character in SillyTavern's own list leaves its panel open over the chat.
     const $nav = $('#rightNavHolder .drawer-content.openDrawer');
@@ -1138,7 +1189,7 @@ function onChatChanged() {
     updateHeader();
     // Pre-compute the character's visual reference while the user reads.
     const s = S();
-    if (s.images.enabled && hasHelper(s)) visualDna(s).catch(() => {});
+    if (s.images.enabled && s.images.auto !== 'off' && hasHelper(s)) visualDna(s).catch(() => {});
 }
 
 function addMessageButtons() {
@@ -1209,7 +1260,8 @@ export async function init() {
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {
         if (type === 'impersonate' || type === 'extension') return;
         streamCursor = 0;
-        setTimeout(() => readScene(Number(id)), 50);
+        const valid = sceneTarget(Number(id));
+        setTimeout(() => { if (valid()) readScene(Number(id)); }, 50);
     });
     ev.on(et.MESSAGE_SWIPED, (id) => { streamCursor = 0; playedEvents.delete(Number(id)); });
     ev.on(et.GENERATION_STARTED, () => { streamCursor = 0; document.body.classList.add('et-generating'); });
