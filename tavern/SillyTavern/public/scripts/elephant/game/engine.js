@@ -1,4 +1,7 @@
 import { bondLimit, court, playContext } from './interaction.js';
+import { advanceLiving, livingTracker, mergeLiving } from './living.js';
+import { closure, observePlaces } from './place-memory.js';
+import { completedWait, weatherAt } from './transition.js';
 import { cutLimit, nextBeat } from './tempo.js';
 import { dramaPrompt, updateDrama, evidenced } from './routes.js';
 import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensitivity.js';
@@ -264,6 +267,7 @@ export function mergeNpcs(s, keepName, dropName) {
     keep.knows = { ...drop.knows, ...keep.knows };
     keep.aliases = uniq(keep.aliases, [drop.name, ...(drop.aliases || [])], 6).filter(a => a.toLowerCase() !== keep.name.toLowerCase());
     keep.plan ??= drop.plan;
+    mergeLiving(keep, drop, s);
     if (keep.planNotices || drop.planNotices) {
         keep.planNotices = [...(keep.planNotices || []), ...(drop.planNotices || [])]
             .sort((a, b) => a.at.localeCompare(b.at)).slice(-3);
@@ -768,7 +772,10 @@ export function giftItem(s, name, npcName, userName = 'The player') {
 
 export function localShop(s) {
     const shop = s.shop;
-    return shop && shop.location === s.location && s.turn >= shop.turn && s.turn - shop.turn < 30 ? shop : null;
+    if (!shop || shop.location !== s.location || s.turn < shop.turn || s.turn - shop.turn >= 30) return null;
+    if (shop.validUntil && Date.parse(s.time + 'Z') >= shop.validUntil) return null;
+    const closed = closure(s,shop.place || s.location);
+    return closed ? { ...shop, available:false, note:closed.quote, items:[] } : shop;
 }
 
 export function purchase(s, index, userName) {
@@ -1371,7 +1378,7 @@ export function parseTrackerLine(text) {
  * Applies the extractor's report of what happened in the narrator's reply.
  * Everything is clamped: the model reports, the engine decides how much it counts.
  */
-export function applyReport(state, report, { elapsed = 0, autoPace = false, contested = false, trackerLine = null, colors = null, userName = '', playerText = '', reply = '', advanceStatuses = true, random = Math.random } = {}) {
+export function applyReport(state, report, { elapsed = 0, autoPace = false, contested = false, trackerLine = null, colors = null, userName = '', playerText = '', reply = '', source, advanceStatuses = true, random = Math.random } = {}) {
     const s = ensureState(clone(state));
     const notes = [];
     const events = [];
@@ -1422,7 +1429,14 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     const prose = String(reply || '').replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu,'');
     const stated = prose.match(/(?:^|[.!?]\s+)(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|отдыхал[аи]?|slept|rested)\s+(?:for\s+)?(\d{1,3})\s*(час|минут|hour|minute)/iu);
     const explicit = stated ? Number(stated[1]) * (/час|hour/iu.test(stated[2]) ? 60 : 1) : 0;
-    const duration = requested || (explicit && explicit <= 1440 ? explicit : jump > 0 && jump <= 1440 ? jump : inferred);
+    const wait = autoPace && !requested && !explicit && !(jump > 0 && jump <= 1440)
+        ? completedWait(playerText, s.time, prose, report) : 0;
+    const reported = requested || (explicit && explicit <= 1440 ? explicit : jump > 0 && jump <= 1440 ? jump : wait || inferred);
+    // An earlier event explicitly shown in the scene wins over a stale end marker.
+    const interruption = report?.interruption;
+    const stopped = autoPace && typeof interruption === 'string' && interruption.trim().length >= 8 && interruption.length <= 180
+        && prose.includes(interruption) && Number.isInteger(report.minutes) && report.minutes >= 0;
+    const duration = stopped ? Math.min(reported, report.minutes) : reported;
     const completedRest = restCredit(report, prose, duration, playerText, state.enc || contested, userName) > 0;
     const limit = autoPace || requested ? cutLimit(state, playerText, contested, { completedRest }) : 1440;
     const minutes = Math.min(duration, limit || 5);
@@ -1444,8 +1458,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     if (rest) strain(s, -rest, notes, 'Отдых');
     if (trackerLine?.location) s.location = trackerLine.location;
     else if (report?.location_ru) s.location = String(report.location_ru).slice(0, 40);
-    if (trackerLine?.weather) s.weather = trackerLine.weather;
-    else if (report?.weather) s.weather = report.weather;
+    s.weather = weatherAt(s.weather, trackerLine, report, prose);
 
     s.pending = [];
     delete s.inventoryActions;
@@ -1464,10 +1477,15 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         }
     }
     expireQuestOffers(s);
-    if (!report) {
-        syncParticipants();
+    const finishWorld = () => {
         advanceNpcPlans(s);
         routineCrossing(s, state);
+        observePlaces(s, state, report, reply, source);
+        advanceLiving(s, report, { reply, userName, previousConditions, activityAt, before:state });
+    };
+    if (!report) {
+        syncParticipants();
+        finishWorld();
         return { state: s, notes, events };
     }
 
@@ -1828,8 +1846,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         updateDrama(s, report, reply, playerText, aware, notes, random, expected);
     }
 
-    advanceNpcPlans(s);
-    routineCrossing(s, state);
+    finishWorld();
     levelUp(s, notes);
     return { state: s, notes, events };
 }
@@ -2136,7 +2153,7 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
         offers.length ? `Optional field side_quest_decision: { "id": "...", "action": "accept" or "decline", "evidence": "one exact clause from the player message" }. Only report a clear and explicit decision by the player about a listed offer. Never infer it from the narrator, silence, an unrelated refusal, uncertainty, or negotiating. Pending offers: ${JSON.stringify(offers.map(o => ({ id: o.id, title: o.title, premise: o.hook_en })))}` : '',
     ].filter(Boolean).join('\n');
     const traces = localPlanConsequences(state);
-    return [prompt, P.render('interaction_tracker'), P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
+    return [prompt, P.render('interaction_tracker'), P.render('place_tracker'), livingTracker(state, P.render('living_tracker')), P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
         active: JSON.stringify(Object.values(state.npcs).filter(n => n.route && n.present).slice(0, 6)
             .map(n => [n.name, n.route.id, n.route.phase, n.route.choice])),
     }), P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');

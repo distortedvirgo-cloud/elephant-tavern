@@ -62,6 +62,8 @@ function sheet(title, current) {
     return { main, modal, reset, button, draft };
 }
 
+export { sheet as sceneSheet };
+
 function mini(ui, task, save, back) {
     const { main, modal, reset, button, draft } = ui;
     const { steps, kind, title } = task;
@@ -201,6 +203,10 @@ export function openPlay(state, callbacks, person) {
             for (const [label,line] of approaches(n, callbacks.topics ? play : {})) button(label, () => draft(line));
             if (!n.court?.pause) button('Своя реплика', () => draft(n.name + ', '));
         }
+        if (together) globalThis.ElephantChat?.offerMaterials?.(ui,state,n.name,back);
+        if (n.present && !callbacks.waiting && callbacks.magic && state.abilities?.length) {
+            button('Заклинания', () => { modal.close(); callbacks.magic(n.name); });
+        }
         const debts = sharedDebts(state, n);
         const memories = [...new Set([...(n.court?.moments || []).map(m => m.quote).reverse(), ...recall(n)])];
         function memory(line, returnTo) {
@@ -308,7 +314,11 @@ export function openPlay(state, callbacks, person) {
             if (!loading.isConnected || !modal.open) return;
             if (!callbacks.current()) { modal.close(); return; }
             loading.remove();
-            for (const line of lines) button(line, () => draft(line));
+            if (lines.length) globalThis.ElephantGame?.markSuggestion?.('shown');
+            for (const line of lines) button(line, () => {
+                draft(line);
+                if (!modal.open) globalThis.ElephantGame?.markSuggestion?.('picked');
+            });
             if (!lines.length) element(main,'p','Нет готовых вариантов. Можно написать свою реплику.');
         });
         if (dates.length || play.news?.length) link('Планы и новости',events);

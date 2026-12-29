@@ -218,7 +218,7 @@ body.et-shell #send_textarea { font: 16px/1.45 var(--et-interface-font); }
 body.et-shell #chat .mes .mes_block { border-color:transparent; }
 body.et-shell #chat .mes .mes_text { line-height:1.55; overflow-wrap:anywhere; }
 body.et-shell #chat .mes .ch_name { text-transform:none; letter-spacing:normal; }
-#chat .mes.et-separated .et-voice {
+#chat .mes.et-separated .et-voice:not([data-beat]) {
     border:0; border-radius:6px 16px 16px; box-shadow:none;
     background:color-mix(in srgb,var(--voice) 5%,rgb(24 23 32 / 96%));
 }

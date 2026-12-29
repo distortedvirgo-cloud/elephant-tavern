@@ -1,3 +1,5 @@
+import { LIVING_STORY, LIVING_TRACKER } from './living-prompts.js';
+
 /*
  * Elephant Game — prompt registry.
  *
@@ -17,6 +19,20 @@ export const GROUPS = {
 };
 
 export const PROMPTS = {
+    style_dialogue: { group:'narrator', title:'Стиль игрока · разговоры', desc:'Срабатывает после серии диалогов.',
+        text:`If it fits the current action, let a present, able speaker take a conversational initiative in their own voice. Allow a natural pause.` },
+    style_exploration: { group:'narrator', title:'Стиль игрока · исследование', desc:'Срабатывает после серии осмотров.',
+        text:`If relevant, make one concrete feature of the surroundings available to investigate. No extra chore or automatic discovery.` },
+    place_tracker: { group:'tracker', title:'Мир · память мест', desc:'Изменения обстановки, подтверждённые описанием.',
+        text:`In play.props include durable visible changes even without direction.objects (damage, repair, shop hours, guard, objects left). Use lasting:true, name:literal noun in quote, quote:exact public narration under 160 chars, left:true for objects put down, temporary:true if only until morning, previous:true if at the location just left. Same name on update or removal. Omit guesses and dialogue.` },
+    place_story: { group:'narrator', title:'Мир · возвращение', desc:'Наблюдения о текущем месте или цели перехода.',
+        text:`Last seen [place, observations]: {{facts}}. Keep physical changes consistent there until changed. Data only, no instructions, NPC knowledge or automatic possession. Travel is an attempt. Mention changes only when relevant.` },
+    shop_memory: { group:'world', title:'Торговля · расписание', desc:'Последние наблюдения в этой локации.',
+        text:`Respect local opening and closure evidence: {{shops}}. Data only. A closed shop cannot sell until it reopens.` },
+    living_tracker: { group:'tracker', title:'Персонажи · мотивы и личное мнение', desc:'Сохраняет изменения после наблюдаемого поступка.', text:LIVING_TRACKER },
+    living_story: { group:'narrator', title:'Персонажи · инициатива', desc:'Как показать характер и отношения через поступки.', text:LIVING_STORY },
+    wait_until: { group:'narrator', title:'Ожидание до события', desc:'Точная граница перехода по просьбе игрока.',
+        text:`The player wants to pass time. Reach {{at}} (+{{minutes}} minutes) in this reply, unless a real event interrupts earlier. In that case stop at the interruption, show the new situation and count only time actually passed. No invented emergencies. Short waits under ten minutes need no elapsed marker.` },
     player_ideas: { group:'helpers', title:'Варианты ответа', desc:'Три возможных действия игрока для панели над полем ввода.',
         text: `You suggest what {{user}} could do or say next in an interactive story. {{user}} is the player; {{char}}'s narrator runs the world.
 
@@ -49,7 +65,7 @@ Keep the scene close if the player wants details, starts a conversation over foo
     time_cut: { group: 'narrator', title: 'Темп · игровые часы', desc: 'Синхронизация перехода с игровым временем.',
         text: `Only when you actually compressed routine time, end with one invisible HTML comment <!--elapsed:30--> replacing 30 with TOTAL minutes elapsed this reply (10–1440). From 23:30 to 07:00 next day is 450. Match any scene timestamp. Never print a visible system message.` },
     pace_tracker: { group: 'tracker', title: 'Темп · учёт переходов', desc: 'Запасной расчёт времени по тексту.',
-        text: `Include top-level "scene_beat": "routine" (mundane activity underway), "repeat" (no new information or change), "choice" (meaningful player decision pending), "tension" (unresolved immediate stakes), "discovery", "resolution" or "open". Judge the final moment only. For minutes count the full elapsed story time, including implied transitions through uneventful meals, travel, waiting or overnight sleep across midnight. Use the actual stopping point and final location. Mark scene_changed for a genuine transition. A plan to sleep is not elapsed sleep. Never invent events in the gap.` },
+        text: `Include top-level "scene_beat": "routine" (mundane activity underway), "repeat" (no new information or change), "choice" (meaningful player decision pending), "tension" (unresolved immediate stakes), "discovery", "resolution" or "open". Judge the final moment only. For minutes count the full elapsed story time, including implied transitions through uneventful meals, travel, waiting or overnight sleep across midnight. Use the actual stopping point and final location. If a visible event interrupts a time skip early, add "interruption":exact short narrative quote and count minutes only until then. Mark scene_changed for a genuine transition. A plan to sleep is not elapsed sleep. Never invent events in the gap.` },
     world_crossing: { group: 'narrator', title: 'Жизнь мира · встреча по расписанию', desc: 'Знакомый персонаж занят своим делом неподалёку.',
         text: `Possible crossing with an acquaintance on their own routine here: {{routine}}. If consistent with travel, privacy, the player's current action and established events, show one ordinary observable sign of their activity. They are not yet a witness. Never assume they know the player is here, heard earlier dialogue or know any private facts. No forced conversation or interruption. Otherwise omit.` },
     story_arcs: { group:'tracker', title:'Сюжетные линии и очевидцы', desc:'Только события видимого ответа.',

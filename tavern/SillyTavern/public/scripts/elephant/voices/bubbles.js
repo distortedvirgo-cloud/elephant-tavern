@@ -18,6 +18,28 @@ const seen = new WeakMap();
 const played = new WeakMap();
 const pendingFx = new Map();
 
+function clearVision() {
+    document.querySelector('.et-vision')?.remove();
+}
+
+function lightBeat(block, message, id) {
+    if (played.get(message) === id || document.hidden || document.body.matches('.em-tr-veil,.et-generating')) return;
+    if (ctx().chat?.at(-1) !== message && !block.closest('.em-live-p')) return;
+    const effect = block.dataset.beat;
+    played.set(message, id);
+    block.classList.add('et-live-beat');
+    if (!['blackout','wake'].includes(effect) || document.querySelector('.et-cue,.et-vision,dialog[open]')) return;
+    // This vignette covers the visible story only. Never darken the controls,
+    // hide selectable text, or pay to blur a whole chat history on the GPU.
+    const rect = document.getElementById('chat').getBoundingClientRect();
+    const layer = document.createElement('div');
+    layer.className = 'et-vision et-vision-' + effect;
+    layer.setAttribute('aria-hidden', 'true');
+    Object.assign(layer.style, { top:rect.top + 'px', left:rect.left + 'px', width:rect.width + 'px', height:rect.height + 'px' });
+    document.body.append(layer);
+    setTimeout(() => layer.remove(), 1220);
+}
+
 function reveal(entries) {
     for (const item of entries) {
         const block = item.target;
@@ -30,16 +52,14 @@ function reveal(entries) {
             block.classList.add('et-live-art');
             continue;
         }
-        if (played.get(info.message) === info.id) continue;
-        block.classList.add('et-live-beat');
-        played.set(info.message, info.id);
+        lightBeat(block, info.message, info.id);
     }
 }
 const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(reveal) : null;
 
 function watchBeat(block, message, id) {
     if (played.get(message) === id) return;
-    if (!observer) { block.classList.add('et-live-beat'); return; }
+    if (!observer) { lightBeat(block, message, id); return; }
     pendingFx.set(block, { message, id });
     observer.observe(block);
 }
@@ -133,11 +153,16 @@ function pieces(node, voices) {
     return parts.length > 1 ? parts : [node];
 }
 
-function badge(block, name, statuses) {
+function badge(block, name, statuses, interactive) {
     const header = document.createElement('div');
     header.className = 'et-speaker';
     header.dataset.name = name;
     header.setAttribute('aria-label', name);
+    if (interactive) {
+        header.tabIndex = 0;
+        header.setAttribute('role','button');
+        header.setAttribute('aria-label', 'Действия с персонажем ' + name);
+    }
     for (const s of statuses.slice(0, 3)) {
         const icon = document.createElement('span');
         icon.dataset.icon = s.icon;
@@ -170,11 +195,13 @@ function decorate(root, m, c, live) {
     const earlier = clue && c.chat.slice(Math.max(0,indexInChat-10), indexInChat).reverse().find(x => priorLines([x],1).some(t => t.includes(clue.before)));
     const before = earlier && shownQuote(earlier, clue.before);
     const now = before && shownQuote(m, clue.now);
-    const signature = JSON.stringify([enabled, before, now, art, m.swipe_id, hashText(display), hashText(source), direction, snap?.exposed, snap?.state?.turn]);
+    const active = c.chatMetadata?.elephant_game?.active;
+    const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
+    const signature = JSON.stringify([enabled, before, now, active, art, turn, hashText(display), direction, snap?.exposed, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
     if (intact && old.signature === signature && !live) {
         if (old.beat && m === c.chat.at(-1) && root.classList.contains('et-animated') && !document.body.matches('.et-generating,.em-tr-veil')) {
-            watchBeat(old.blocks[old.beat.index], m, hashText(source) + ':' + (m.swipe_id ?? 0) + old.beat.fx);
+            watchBeat(old.blocks[old.beat.index], m, turn);
         }
         return;
     }
@@ -199,9 +226,9 @@ function decorate(root, m, c, live) {
     const aligned = match || cast.length > 0;
     const texts = rows.map(row => row.textContent);
     const exposed = art ? lieLine(texts, snap?.exposed?.hash === hashText(source) ? snap.exposed.proof : "") : -1;
-    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' } : art && chooseBeat(texts, direction, aligned);
+    const marked = texts.map((_, i) => ((shown.length === rows.length && shown[i].match(actor)) || (match && orig[i].match(actor)))?.[1]);
+    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' } : art && chooseBeat(texts, direction, aligned, marked.map((name,i) => name?.trim() ?? cast[i]));
     const blocks = [];
-    const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
     const motion = art && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     const animate = motion && !document.querySelector('.et-cue') && live && seen.get(m) !== turn && c.chat.at(-1) === m;
     const liveLayer = document.querySelector('.et-scene-art');
@@ -216,16 +243,15 @@ function decorate(root, m, c, live) {
                 fragment.append(row);
                 continue;
             }
-            const marked = (shown.length === rows.length && shown[i].match(actor)) || (match && orig[i].match(actor));
             const colors = new Set([...row.querySelectorAll?.('font[color]') || []].map(f => colorKey(f.getAttribute('color'))));
             const color = colors.size === 1 ? [...colors][0] : '';
-            const name = colors.size > 1 ? '' : identify(row.textContent, color, marked?.[1], cast[i], voices);
+            const name = colors.size > 1 ? '' : identify(row.textContent, color, marked[i], cast[i], voices);
             const block = document.createElement('div');
             block.className = name ? 'et-voice' : 'et-narration';
             const npc = npcs.find(n => key(n.name) === key(name));
             const ink = colorKey(c.chatMetadata?.elephant_voices?.[key(name)]?.color || npc?.color || color);
             if (/^[0-9a-f]{6}$/.test(ink)) block.style.setProperty('--voice', '#' + ink);
-            if (name) badge(block, name, npc ? chips(npc) : []);
+            if (name) badge(block, name, npc ? chips(npc) : [], active && npc);
             if (row.querySelector?.('font[color],q') || /^[«"“—]/u.test(row.textContent.trim())) block.classList.add('et-spoken');
             const bond = animate && name && !pulsed && relation(snap?.notes, name);
             if (bond) {
@@ -238,9 +264,23 @@ function decorate(root, m, c, live) {
             const accent = beat && beat.index === i && exposed < 0 && (direction?.focus && row.textContent.includes(direction.focus)
                 ? direction.focus : ['cold','thought','fear','shout','stammer','hypnosis'].includes(beat.fx)
                     && row.textContent.match(/([\p{L}-]{3,24})(?=[!…]|[»”"])/u)?.[1]);
-            const prose = word || accent ? row.cloneNode(true) : row;
+            // A plain "Name: …" would repeat the new speaker button. Hide
+            // only that exact prefix on a display clone, including after swipes.
+            const prefix = name && row.nodeName === 'P' && row.textContent.match(/^\s*([^:：]{1,48})[:：]\s*/u);
+            const duplicate = prefix && key(prefix[1]) === key(name) && row.textContent.length > prefix[0].length;
+            const prose = word || accent || duplicate ? row.cloneNode(true) : row;
+            if (duplicate) prose.normalize();
+            if (duplicate && prose.firstChild?.nodeType === 3 && prose.firstChild.data.startsWith(prefix[0])) {
+                const label = document.createElement('span');
+                label.hidden = true;
+                label.setAttribute('aria-hidden','true');
+                const first = prose.firstChild;
+                first.splitText(prefix[0].length);
+                first.replaceWith(label);
+                label.append(first);
+            }
             block.append(prose);
-            if (word || accent) focusWords(block, word || accent, word ? 'clue' : beat.fx, word && { before });
+            if (word || accent) focusWords(block, word || accent, word ? 'clue' : beat.fx, word && { before, earlier, message:m, raw:clue });
             if (word) linked = true;
             blocks.push(block);
             fragment.append(block);
@@ -284,7 +324,7 @@ function decorate(root, m, c, live) {
     root.replaceChildren(fragment);
     rendered.set(root, { signature, nodes, blocks, beat });
     if (motion && beat && (live || root.matches('.em-live-p') || (m === c.chat.at(-1) && !document.body.matches('.et-generating,.em-tr-veil')))) {
-        watchBeat(blocks[beat.index], m, turn + beat.fx);
+        watchBeat(blocks[beat.index], m, turn);
     }
 }
 
@@ -375,8 +415,13 @@ export function initBubbles() {
     }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     c.eventSource.on(events.CHAT_CHANGED, () => {
         document.querySelector('.et-scene-art')?.remove();
+        document.querySelector('.et-cue')?.remove();
+        clearVision();
         refresh();
     });
+    for (const type of [events.GENERATION_STARTED,events.MESSAGE_SWIPED,events.MESSAGE_EDITED,events.MESSAGE_DELETED]) {
+        if (type) c.eventSource.on(type, clearVision);
+    }
     for (const type of [events.CHARACTER_MESSAGE_RENDERED, events.MESSAGE_UPDATED, events.MESSAGE_SWIPED]) {
         if (type) c.eventSource.on(type, id => refresh(Number(id)));
     }

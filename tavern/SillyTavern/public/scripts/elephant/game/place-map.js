@@ -1,3 +1,4 @@
+import { observations } from './place-memory.js';
 import { calendar } from './interaction.js';
 import dagre from '../../../lib/dagre/dagre-1.1.5.js';
 
@@ -112,10 +113,23 @@ export function renderMap(panel, initial, chat, state, escape, travel) {
             ? `<div class="eg-route-steps">${path.map(at => escape(nodes[at].label)).join(' → ')}</div>`
             : id === current ? '' : '<small>Обратный путь пока не проверен.</small>';
         const next = explore ? id : path[1];
+        const known = observations(state, label);
+        const log = known.length ? `<details class="eg-place-history"><summary>Что здесь изменилось · ${known.length}</summary>
+            ${known.map(row => `<small><time>${escape(row.at.slice(8,10))}.${escape(row.at.slice(5,7))} · ${escape(row.at.slice(11,16))}</time> ${escape(row.quote)}</small>`).join('')}</details>` : '';
         detail.innerHTML = `<b>${escape(label)} · посещений ${visits}</b>${newsAt(label).map(row => `<small>✉ ${escape(row.quote)}</small>`).join('')}${directions}
             ${next !== undefined && travel ? `<button class="eg-route-go" data-next="${next}" data-explore="${explore}">${explore ? 'Проверить путь' : 'Первый шаг'} → ${escape(nodes[next].label)}</button><small>Действие появится в поле ввода</small>` : ''}
+            ${log}
             ${exits.size ? '<small>Пройденные выходы</small>' + [...exits].map(to => link(to, '→')).join('') : ''}
             ${back.length ? '<small>Входы · возврат не проверен</small>' + back.map(from => link(from, '←')).join('') : ''}`;
+        const history = detail.querySelector('.eg-place-history');
+        if (history) history.ontoggle = () => {
+            if (!history.open || !history.isConnected) return;
+            const sheet = panel.closest('.eg-sheet-body');
+            if (!sheet) return;
+            const box = history.getBoundingClientRect();
+            const bounds = sheet.getBoundingClientRect();
+            sheet.scrollTop += Math.max(0,Math.min(box.top - bounds.top, box.bottom - bounds.bottom + 12));
+        };
         if (center) zoom(scale < 0.65 ? 0.9 : scale);
     }
     const fit = () => zoom(Math.min(1, view.clientWidth / size.width, view.clientHeight / size.height));

@@ -134,3 +134,30 @@ dialog.ec-ooc::backdrop { background:#080810ab; }
 @media (max-width:345px) {
     #ec-actions .ec-item { padding:8px; font-size:13px; }
 }
+
+/* Direct actions stay inside the conversation sheet until a person is selected. */
+.eg-play .ec-recipients {
+    display:flex; gap:6px; position:sticky; z-index:1; flex:none;
+    overflow-x:auto; overscroll-behavior:contain; padding:6px 0 8px;
+    background:var(--et-surface-night,#181720);
+    border-bottom:1px solid var(--et-surface-edge,#ffffff20);
+}
+.eg-play .ec-recipients button { flex:none; max-width:80%; border:1px solid transparent; }
+.eg-play .ec-recipients button[aria-pressed=true] {
+    color:var(--play-accent); border-color:var(--play-accent);
+    background:var(--et-surface-selected,#3b2b3b);
+}
+.eg-play .ec-recipients button.ec-over {
+    background:var(--play-accent); color:#201724;
+}
+.eg-play button.ec-material {
+    display:flex; justify-content:space-between; align-items:center;
+    gap:6px; padding:10px 0 10px 14px; flex:none;
+}
+.eg-play .ec-grip-item {
+    touch-action:none; cursor:grab; user-select:none; margin-block:-10px;
+    color:var(--et-surface-muted,#c5bdce); flex:none;
+    display:grid; place-items:center; width:48px; min-height:48px; font-size:23px;
+}
+.eg-play button.ec-moving { box-shadow:inset 0 0 0 1px var(--play-accent); }
+.eg-play button.ec-moving .ec-grip-item { cursor:grabbing; color:var(--play-accent); }

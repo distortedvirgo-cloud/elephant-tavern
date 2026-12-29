@@ -1341,3 +1341,11 @@ dialog.eg-play {
 .eg-play button[data-rune]::before { content:attr(data-rune); display:block; }
 .eg-play button[data-rune] { text-align:center; }
 #eg-card [data-fix-jealous][hidden] { display:none; }
+
+.eg-map-detail .eg-place-history { margin:6px 0; border-block:1px solid #ffffff18; }
+.eg-place-history summary { cursor:pointer; padding:12px 2px; font-size:14px; }
+.eg-place-history small { line-height:1.5; padding-bottom:8px; }
+.eg-place-history time { color:var(--et-highlight); white-space:nowrap; margin-right:6px; font-variant-numeric:tabular-nums; }
+.eg-adaptation summary { cursor:pointer; padding:13px 2px; font-weight:600; font-size:14px; }
+.eg-adaptation { border-bottom:1px solid #ffffff18; }
+@media (prefers-reduced-motion:reduce) { .eg-sheet.eg-open { transition:none; } }

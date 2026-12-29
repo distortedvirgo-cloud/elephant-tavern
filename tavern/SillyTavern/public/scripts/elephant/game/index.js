@@ -4,6 +4,10 @@ import { calendar, scenePlay, commitTask } from './interaction.js';
 import { openPlay, tuneSpell } from './interaction-ui.js';
 import { hashText as replyHash } from '../memory/translate.js';
 import { checkedProof } from '../voices/lie.js';
+import { allowAutomatic, learnStyle, styleHint, tendencies } from './player-style.js';
+import { livingContext } from './living.js';
+import { placeContext, observations, trimPlaceSources } from './place-memory.js';
+import { daylight } from './transition.js';
 import { pacePrompt } from './tempo.js';
 import { priorLines, evidence, sceneCue, playCue } from '../voices/director.js';
 import { cleanDirection, directionPrompt, graphic, numberedLines, readReport } from '../voices/direction.js';
@@ -42,6 +46,21 @@ const $ = (...a) => globalThis.jQuery(...a);
 const MODULE = 'elephant_game';
 const PROMPT_KEY = 'elephant_game';
 const pendingReports = new WeakMap();
+const suggestionUse = new WeakMap();
+function markSuggestion(kind) {
+    const last = ctx().chat.at(-1);
+    if (!isActive() || !last || last.is_user || meta()?.adaptation?.enabled === false) return;
+    const version = meta()?.adaptation?.version || 0;
+    const prior = suggestionUse.get(last);
+    const hash = replyHash(last.mes);
+    if (kind === 'shown' && prior?.version === version && prior.hash === hash && prior.swipe === last.swipe_id && prior.kind === 'picked') return;
+    suggestionUse.set(last, { version, hash, swipe:last.swipe_id, kind });
+}
+
+function suggestAutomatically() {
+    return !isActive() || allowAutomatic(currentState(), meta()?.adaptation);
+}
+
 const isOutOfCharacter = text => /^\s*(?:(?:[([]\s*)?(?:ooc|вне роли)\s*(?:[\])]|[:：\-–—])|\(\()/iu.test(text ?? '');
 
 const DEFAULTS = {
@@ -91,6 +110,7 @@ function stateAt(index) {
         if (!record?.state) continue;
         const state = E.ensureState(E.clone(record.state));
         // Edited prose no longer supports the old quotes or a pending puzzle.
+        trimPlaceSources(state, chat);
         if (state.play && record.replyStamp && record.replyStamp !== replyHash(chat[i].mes)) delete state.play;
         const guide = meta()?.priceGuide;
         if (!state.econ && guide && guide.index <= i && guide.currency === state.currency
@@ -170,16 +190,24 @@ function fullBlock(state, opts = {}) {
     const name = ctx().name1;
     const enc = opts.omitEncounter ? '' : X.encounterBlock(state, name);
     const gate = opts.privateExchange && !ctx().groupId && privateKnowledge(state, opts.playerText);
-    const thread = !gate && !opts.record && opts.roleplaySpeech !== false && !opts.omitEncounter && nextThread(state);
+    const free = !gate && !opts.record && opts.roleplaySpeech !== false && !opts.omitEncounter && !state.enc;
+    const thread = free && nextThread(state);
+    const local = free && placeContext(state, opts.playerText);
+    const config = meta()?.adaptation;
+    const style = stageSettings().paceStyle || 'balanced';
+    const rhythm = free && style === 'balanced' && tendencies(state, config).brisk ? 'brisk' : style;
     const memories = Object.values(state.npcs).filter(n => n.present && n.magicMemory).map(n => [n.name,n.magicMemory.quote]).slice(-5);
     const recent = A.magicContext(state);
     return [E.narratorBlock(state, { userName: name, ...opts }), enc,
         opts.roleplaySpeech === false ? '' : E.roleplaySpeechBlock(state), gate ? PRIVATE_KNOWLEDGE_GATE : '',
         P.render('ability_rules'),
+        free && styleHint(state, config, P.render),
+        free && livingContext(state, actors => P.render('living_story', { actors })),
+        local && P.render('place_story', { facts:local }),
         thread ? P.render('thread_return', { thread:JSON.stringify([thread.title, thread.beats.at(-1).quote]) }) : '',
         !gate && (recent.length || memories.length) ? P.render('magic_memory', { recent:JSON.stringify(recent), memories:JSON.stringify(memories) }) : '',
         stageSettings().autoPace !== false && opts.roleplaySpeech !== false && !opts.omitEncounter
-            ? pacePrompt(state, opts.playerText, stageSettings().paceStyle, Boolean(opts.record || opts.events?.length)) : '',
+            ? pacePrompt(state, opts.playerText, rhythm, Boolean(opts.record || opts.events?.length)) : '',
         P.render('clear_prose', { recent: repeatedBeats(ctx().chat) }),
     ].filter(Boolean).join('\n');
 }
@@ -505,7 +533,7 @@ async function onReply(mesId, reportReady, retry = false) {
         autoPace: ss.autoPace !== false, contested: Boolean(c.chat[ui]?.extra?.elephant_game?.record),
         trackerLine: tracker, colors: voices ? name => voices.colorFor(name, { assign: false }) : null,
         userName: c.name1, playerText: visibleText(outgoing), reply: visibleReply,
-        advanceStatuses,
+        source:[mesId,replyHash(reply),swipe ?? 0], advanceStatuses,
     });
     const changed = advanceThreads(state, report?.threads, visibleReply);
     A.witnessMagic(state, report?.magic_witnesses, visibleReply);
@@ -534,7 +562,15 @@ async function onReply(mesId, reportReady, retry = false) {
     const comparison = report?.direction?.comparison;
     const clue = comparison ? evidence(comparison, reply, priorLines(c.chat, mesId), base.skills?.insight) : null;
     const direction = cleanDirection(report?.direction, reply);
-    scenePlay(state, report, visibleReply, ss.sceneObjects === false ? [] : direction?.objects || []);
+    const adaptation = meta()?.adaptation;
+    if (ui >= 0 && ui === mesId - 1 && advanceStatuses && !base.enc && !state.enc) {
+        const previous = c.chat[ui - 1];
+        const feedback = suggestionUse.get(previous);
+        const signal = feedback && feedback.version === (adaptation?.version || 0)
+            && feedback.swipe === previous.swipe_id && feedback.hash === replyHash(previous.mes) ? feedback.kind : '';
+        learnStyle(state, adaptation, c.chat[ui].extra?.display_text || outgoing, signal);
+    }
+    scenePlay(state, report, visibleReply, ss.sceneObjects === false ? [] : direction?.objects || [], adaptation?.enabled !== false);
     if (direction && ss.sceneObjects !== false) {
         direction.objects = direction.objects.filter(item => state.play.props.some(p => p.name === item.name && p.turn === state.turn));
     }
@@ -584,8 +620,11 @@ async function onReply(mesId, reportReady, retry = false) {
     }
     if ($('#eg-state.eg-open .eg-tab.eg-on[data-tab="people"]').length) {
         const panel = $('#eg-state .eg-sheet-body');
-        const top = panel.scrollTop();
-        panel.html(peopleHtml(state)).scrollTop(top);
+        const search = panel.find('[data-find-npc]')[0];
+        if (!search?.value && (!search || search !== document.activeElement)) {
+            const top = panel.scrollTop();
+            panel.html(peopleHtml(state)).scrollTop(top);
+        }
     }
     if (events.some(ev => ev.kind === 'defeat')) {
         handleDefeat(mesId, state, ui >= 0 ? ui : mesId);
@@ -601,11 +640,14 @@ async function onReply(mesId, reportReady, retry = false) {
     maybeSchedule(mesId);
 
     // One helper call feeds Elephant Stage too.
-    if (report && globalThis.ElephantStage?.externalScene) {
+    const moved = !!(base.location && base.location !== state.location);
+    const cut = notes.some(n => n.kind === 'time_cut');
+    if ((report || moved || cut || base.weather !== state.weather) && globalThis.ElephantStage?.externalScene) {
         globalThis.ElephantStage.externalScene({
-            mood: report.mood, intensity: report.intensity, weather: tracker?.weather || report.weather,
-            time: report.time_of_day, indoor: report.indoor, location: state.location,
-            events: report.events, changed: report.scene_changed,
+            mood: report?.mood, intensity: report?.intensity, weather: state.weather,
+            time: cut ? daylight(state.time) : report?.time_of_day || daylight(state.time),
+            indoor: report?.indoor, location: state.location,
+            events: report?.events, changed: report?.scene_changed || moved,
         }, mesId);
     }
     hideTrackerLines();
@@ -1082,7 +1124,9 @@ async function loadShop(force = false) {
     if (!force && E.localShop(st)) return st.shop;
     const ss = stageSettings();
     if (!hasHelper(ss)) return null;
-    const out = await callHelper(ss, 'You stock a shop in a story world. Output only JSON.', P.render('shop', {
+    const shops = observations(st,st.location).filter(row => row.shop);
+    const stock = ['You stock a shop in a story world. Output only JSON.', shops.length && P.render('shop_memory', { shops:JSON.stringify(shops.map(row => row.quote)) })].filter(Boolean).join('\n');
+    const out = await callHelper(ss, stock, P.render('shop', {
         user: ctx().name1, setting: setting(), time: E.timeEn(st.time), location: st.location || '?', currency: st.currency, money: st.money,
         scale: E.scaleLine(st), format: P.render('shop_format'),
     }), 1200, { json: true, task: 'Магазин', requireComplete: true });
@@ -1091,6 +1135,8 @@ async function loadShop(force = false) {
     const shop = { location: st.location, turn: st.turn, available: j.available === true, place: String(j.place_ru || '').slice(0, 50), note: String(j.note_ru || '').slice(0, 120), items: (Array.isArray(j.items) ? j.items : []).slice(0, 8).filter(x => x && typeof x === 'object').map(x => ({ name_ru: String(x.name_ru || '').trim().slice(0, 40), desc_ru: String(x.desc_ru || '').slice(0, 80), price: Math.max(0, Math.round(Number(x.price) || 0)), skill: E.SKILLS[x.skill] ? x.skill : '', bonus: Math.max(0, Math.min(2, Math.round(Number(x.bonus) || 0))), consumable: Boolean(x.consumable), effect: E.ITEM_EFFECTS[x.effect] ? x.effect : '', qty: Math.max(1, Math.min(99, Math.round(Number(x.qty) || 1))) })).filter(x => x.name_ru && x.price > 0) };
     const now = currentState();
     if (now.location !== st.location || now.turn !== st.turn) return null;
+    const boundaries = shops.map(row => row.until).filter(Number.isFinite);
+    if (boundaries.length) shop.validUntil = Math.min(...boundaries);
     now.shop = shop;
     writeSnapshot(idx, { state: now });
     await ctx().saveChat();
@@ -1631,9 +1677,9 @@ async function executeAbility(input, { intercept = false } = {}) {
     } finally { abilityBusy = false; }
 }
 
-function openAbilities() {
+function openAbilities(name) {
     if (!isActive()) return;
-    openStateSheet(currentState().abilities.length ? 'quickAbilities' : 'abilities');
+    openStateSheet(currentState().abilities.length ? 'quickAbilities' : 'abilities', name);
 }
 
 function threadHtml(s) {
@@ -1723,7 +1769,7 @@ function refreshAbilityCatalog(explicit = false) {
     el.replaceWith(next);
 }
 
-function abilitiesHtml(s, quick = false) {
+function abilitiesHtml(s, quick = false, targetName) {
     const state = withAbilityWorld(s);
     const list = A.choices(state);
     const points = A.picks(state);
@@ -1731,7 +1777,8 @@ function abilitiesHtml(s, quick = false) {
 
     const cards = rows => rows.map((a,index) => {
         const learned = state.abilities.find(x => x.key === a.key);
-        const { rows, selected } = learned ? A.targetChoices(state, a) : { rows: [], selected: '' };
+        const { rows, selected:defaultTarget } = learned ? A.targetChoices(state, a) : { rows: [], selected: '' };
+        const selected = rows.some(x => x.value === targetName) ? targetName : defaultTarget;
         const characters = rows.map(x => `<option value="${escapeHtml(x.value)}" ${selected === x.value ? 'selected' : ''}>${escapeHtml(x.label)}</option>`).join('');
         const modes = a.key === 'shift' && !learned || a.options && a.key !== 'shift' && learned
             ? `<select data-ability-option aria-label="Вариант">${opts(a.options)}</select>` : '';
@@ -1805,7 +1852,7 @@ function canOpenMap(state = currentState()) {
         && hasExit(meta()?.initial, ctx().chat || [], state);
 }
 
-function openStateSheet(tab = 'hero') {
+function openStateSheet(tab = 'hero', targetName) {
     ensureSheets();
     const s = currentState();
     const dots = { abilities: A.picks(s) > 0, hero: s.unspent > 0 || E.perkPicks(s) > 0, goals: (s.offers || []).some(o => o.status === 'offered') };
@@ -1840,24 +1887,21 @@ function openStateSheet(tab = 'hero') {
         });
     }
     if (tab === 'hero') $b.html(heroHtml(s));
-    if (quick) $b.html(abilitiesHtml(s, true));
+    if (quick) $b.html(abilitiesHtml(s, true, targetName));
     if (tab === 'abilities') {
-        $b.html(abilitiesHtml(s));
+        $b.html(abilitiesHtml(s, false, targetName));
         void loadAbilityWorld().catch(error => log('ability world setup failed', error));
     }
-    if (tab === 'people') {
-        $b.html(peopleHtml(s));
-        const search = $b[0].querySelector('[data-find-npc]');
-        search?.addEventListener('input', () => {
-            const query = search.value.toLowerCase().trim();
-            let count = 0;
-            for (const row of $b[0].querySelectorAll('[data-card]')) {
-                row.hidden = !row.dataset.card.toLowerCase().includes(query);
-                if (!row.hidden) count++;
-            }
-            $b[0].querySelector('[data-empty-roster]').hidden = count > 0;
-        });
-    }
+    if (tab === 'people') $b.html(peopleHtml(s));
+    $b.off('input.egFind').on('input.egFind','[data-find-npc]',function () {
+        const query = this.value.toLowerCase().trim();
+        let count = 0;
+        for (const row of $b[0].querySelectorAll('[data-card]')) {
+            row.hidden = !row.dataset.card.toLowerCase().includes(query);
+            if (!row.hidden) count++;
+        }
+        $b[0].querySelector('[data-empty-roster]').hidden = count > 0;
+    });
     if (tab === 'goals') $b.html(goalsHtml(s) + threadHtml(s));
     if (tab === 'items') $b.html(itemsHtml(s));
     if (tab === 'log') $b.html(journalHtml(s));
@@ -1938,7 +1982,7 @@ function openStateSheet(tab = 'hero') {
         button.disabled = !preview.available;
         card.querySelector('[data-ability-preview]').textContent = preview.text;
     }).on('click', '[data-ability-close]', closeEgSheets)
-        .on('click', '[data-ability-all]', () => openStateSheet('abilities'))
+        .on('click', '[data-ability-all]', () => openStateSheet('abilities',targetName))
         .on('click', '[data-ability-use], [data-tune]', async function () {
         const el = this.closest('[data-ability-card]');
         const target = el?.querySelector('[data-ability-target]');
@@ -2515,8 +2559,11 @@ async function guessStart() {
 function openSetup(editing = false) {
     ensureSheets();
     const m = meta();
+    const setupChat = ctx().getCurrentChatId();
     const base = E.ensureState(E.clone(editing ? currentState() : (m?.initial ?? E.newState())));
     const draft = { skills: { ...base.skills }, difficulty: base.difficulty, pace: base.pace, eroge: Boolean(base.eroge), money: base.money, currency: base.currency, time: base.time, era: base.era, location: base.location };
+    draft.adaptive = m?.adaptation?.enabled !== false;
+    draft.resetStyle = false;
     const BUDGET = Object.keys(E.SKILLS).length + 3;
     const spent = () => Object.values(draft.skills).reduce((a, b) => a + b, 0);
     let guessing = false;
@@ -2531,6 +2578,8 @@ function openSetup(editing = false) {
 
     const readInputs = () => {
         if ($('#eg_eroge').length) draft.eroge = $('#eg_eroge').prop('checked');
+        if ($('#eg_adapt').length) draft.adaptive = $('#eg_adapt').prop('checked');
+        if ($('#eg_reset_style').length) draft.resetStyle = $('#eg_reset_style').prop('checked');
         if (editing || !$('#eg_time').length) return;
         draft.time = $('#eg_time').val() || draft.time;
         draft.money = Number($('#eg_money').val()) || 0;
@@ -2576,6 +2625,11 @@ function openSetup(editing = false) {
             <label class="eg-check-opt"><input type="checkbox" id="eg_eroge" ${draft.eroge ? 'checked' : ''}><span><b>Эроге-режим</b><br><small>Сюжет сознательно строит пикантные ситуации, как в классической эроге. Персонажи не отдаются сразу — ступени близости работают как прежде</small></span></label>
             <label class="eg-check-opt"><input type="checkbox" id="eg_auto" ${S().autoStart ? 'checked' : ''}><span><b>Игра сама включается в новых чатах</b><br><small>Дата, место и деньги подбираются по карточке, навыки можно распределить позже.</small></span></label>
             <button class="eg2-fbtn eg2-fbtn-wide" data-act="prompts"><i class="fa-solid fa-file-pen"></i><span>Промпты игры<small>посмотреть и изменить инструкции для моделей</small></span></button>
+            <details class="eg-compact eg-adaptation">
+                <summary>Адаптация к стилю игры</summary>
+                <label class="eg-check-opt"><input id="eg_adapt" type="checkbox" ${draft.adaptive ? 'checked' : ''}><span>Учитывать мои действия в этом чате<br><small>Игра подстраивает темп, частоту подсказок и мини-игр. Приоритет остаётся у твоих настроек и реплик.</small></span></label>
+                ${editing ? `<label class="eg-check-opt"><input id="eg_reset_style" type="checkbox" ${draft.resetStyle ? 'checked' : ''}><span>Сбросить предпочтения при сохранении</span></label>` : ''}
+            </details>
             <h4 class="eg-h">Интерфейс</h4>
             <label class="eg-check-opt">Броски<select class="text_pole" id="eg_card">
                 <option value="smart" ${S().checkCard && !S().manualChecks ? 'selected' : ''}>Вручную при риске</option>
@@ -2623,7 +2677,8 @@ function openSetup(editing = false) {
     }).on('click', '[data-act="reguess"]', () => runGuess(true))
         .on('click', '[data-act="prompts"]', () => openPromptsSheet())
         .on('click', '#eg_start', async () => {
-        draft.eroge = $('#eg_eroge').prop('checked');
+        if (ctx().getCurrentChatId() !== setupChat || m !== meta()) return;
+        readInputs();
         const s = S();
         s.checkCard = $('#eg_card').val() !== 'auto';
         s.manualChecks = $('#eg_card').val() === 'manual';
@@ -2632,20 +2687,31 @@ function openSetup(editing = false) {
         s.autoStart = $('#eg_auto').prop('checked');
         ctx().saveSettingsDebounced();
         const c = ctx();
+        const adaptation = { enabled:draft.adaptive, version:(m?.adaptation?.version || 0) + Number(draft.resetStyle) };
         if (editing) {
+            const last = c.chat.at(-1);
+            const pending = pendingReports.get(last);
+            if (pending) await pending;
+            if (ctx().getCurrentChatId() !== setupChat || m !== meta() || last !== c.chat.at(-1) || !$('#eg-setup').hasClass('eg-open')) return;
             const st = currentState();
+            if (draft.resetStyle) {
+                delete st.style;
+                if (st.play) delete st.play.pacing;
+                suggestionUse.delete(last);
+            }
+            m.adaptation = adaptation;
             st.difficulty = draft.difficulty;
             st.pace = draft.pace;
             st.eroge = draft.eroge;
             writeSnapshot(c.chat.length - 1, { state: st });
-            await c.saveChat();
+            await Promise.all([c.saveChat(), c.saveMetadata()]);
         } else {
             readInputs();
             const initial = E.newState(draft);
             E.setEcon(initial, draft.meal, draft.day);
             initial.location = draft.location || lastTracker?.location || '';
             if (lastTracker?.weather) initial.weather = lastTracker.weather;
-            c.chatMetadata[MODULE] = { active: true, initial, started: Date.now() };
+            c.chatMetadata[MODULE] = { active: true, initial, adaptation, started: Date.now() };
             // Start from now: older messages keep no snapshots.
             if (c.chat.length) writeSnapshot(c.chat.length - 1, { state: initial });
             await c.saveMetadata();
@@ -2763,7 +2829,7 @@ export async function init() {
     const c = ctx();
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
-    ev.on(et.CHAT_CHANGED, () => { document.querySelector('dialog.eg-play')?.close(); enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open, #eg-card.eg-open').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
+    ev.on(et.CHAT_CHANGED, () => { document.querySelector('dialog.eg-play')?.close(); enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open, #eg-card.eg-open, #eg-setup.eg-open').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
     for (const e of [et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED]) {
         if (e) ev.on(e, () => { clearNotice(); setHudBusy(false); });
     }
@@ -2787,7 +2853,7 @@ export async function init() {
     ensureSheets();
     addHubTile();
     setTimeout(() => { addHubTile(); patchBack(); }, 1500);
-    globalThis.ElephantGame = { isActive, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, playMenu, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
+    globalThis.ElephantGame = { isActive, suggestAutomatically, markSuggestion, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, playMenu, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
     refresh();
     log('game mode ready');
 }

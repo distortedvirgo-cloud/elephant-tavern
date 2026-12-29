@@ -187,20 +187,27 @@ Answer with ONE line of minified JSON, nothing else:
 "changed" = the location or situation clearly changed compared to the previous scene. "events" = only things that physically happen in THIS message (usually empty). Keep weather/time from the previous scene unless the message changes them.`;
 }
 
-export function parseSceneJson(text) {
+export function parseSceneJson(text, previous = {}) {
     if (!text) return null;
     const m = String(text).match(/\{[\s\S]*\}/);
     if (!m) return null;
     try {
         const o = JSON.parse(m[0]);
+        // The world clock can advance without a helper report. Preserve the
+        // atmosphere, but never replay an event or assume rain inside a new room.
+        const location = String(o.location ?? previous.location ?? '').trim().slice(0, 40);
+        const moved = location && location !== previous.location;
+        const choice = (values, key, fallback) => [o[key], previous[key]].find(value =>
+            typeof value === 'string' && Object.hasOwn(values, value)) ?? fallback;
+        const intensity = Number(o.intensity ?? previous.intensity);
         const scene = {
-            mood: MOODS[o.mood] ? o.mood : 'calm',
-            intensity: Math.max(0, Math.min(1, Number(o.intensity) || 0.5)),
-            weather: WEATHER[o.weather] ? o.weather : 'clear',
-            time: TIMES[o.time] ? o.time : 'day',
-            indoor: Boolean(o.indoor),
-            location: String(o.location || '').slice(0, 40),
-            events: Array.isArray(o.events) ? o.events.filter(e => EVENT_WORDS[e]) : [],
+            mood: choice(MOODS, 'mood', 'calm'),
+            intensity: Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.5,
+            weather: choice(WEATHER, 'weather', 'clear'),
+            time: choice(TIMES, 'time', 'day'),
+            indoor: typeof o.indoor === 'boolean' ? o.indoor : Boolean(moved || previous.indoor),
+            location,
+            events: Array.isArray(o.events) ? o.events.filter(e => typeof e === 'string' && Object.hasOwn(EVENT_WORDS, e)) : [],
             changed: Boolean(o.changed),
             source: 'llm',
         };

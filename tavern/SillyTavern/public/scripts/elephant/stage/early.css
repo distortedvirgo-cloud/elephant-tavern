@@ -130,6 +130,15 @@ body.et-pulse #et-backdrop .et-bd-vignette { animation: et-heartbeat 1.1s ease-i
 
 /* ------------------------------------------------------------- shell layout */
 
+/* The upstream translateZ(0) on html anchors fixed layers to an empty
+   document. Focusing a map marker can then scroll the whole app offscreen.
+   Only the inner lists and chat should scroll in the mobile shell. */
+html:has(> body.et-shell) {
+    transform:none;
+    perspective:none;
+    height:100dvh;
+    overflow:clip;
+}
 body.et-shell {
     --topBarBlockSize: calc(var(--et-header-h) + var(--et-safe-top));
     background: #0d0f14;
@@ -175,6 +184,27 @@ body.et-shell #sheld {
 }
 
 body.et-shell #sheldheader { display: none !important; }
+
+body:not(.et-shell) .et-mobile-reading { display:none !important; }
+body.et-shell.et-reading #sheld {
+    top:var(--et-safe-top) !important;
+    height:calc(100dvh - var(--et-safe-top) - var(--et-safe-bottom)) !important;
+    max-height:none !important;
+}
+body.et-shell.et-reading #chat { max-height:none !important; }
+body.et-shell.et-reading #eg-hud { position:absolute; top:0; }
+body.et-shell.et-reading #form_sheld { position:absolute; bottom:0; }
+body.et-shell.et-reading :is(#et-header,#eg-hud,#form_sheld,#chat .swipe_left,#chat .swipeRightBlock,#chat .mes_buttons,#chat .mes_timer),
+body.et-shell.et-reading :is(#et-header,#eg-hud,#form_sheld,#chat .swipeRightBlock,#chat .mes_buttons) * {
+    pointer-events:none !important;
+    opacity:0 !important;
+}
+@media (prefers-reduced-motion:no-preference) {
+    body.et-shell.et-reading-fade :is(#et-header,#eg-hud,#form_sheld,#chat .swipe_left,#chat .swipeRightBlock,#chat .mes_buttons,#chat .mes_timer) {
+        transition:opacity .18s ease-out;
+        opacity:0 !important;
+    }
+}
 
 body.et-shell #chat {
     background: transparent !important;

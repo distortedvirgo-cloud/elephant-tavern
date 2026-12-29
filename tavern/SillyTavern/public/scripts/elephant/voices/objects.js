@@ -76,6 +76,16 @@ function choose(item, owner) {
     }
     for (const action of item.actions) button(action, () => draft(action));
     if (!item.actions.length) button('Осмотреть', () => draft('Осматриваю предмет «' + item.name + '»'));
+    const quote = item.excerpt || item.quote;
+    const message = ctx().chat?.at(-1);
+    const service = globalThis.ElephantChat;
+    if (service?.canInspect?.(message,quote)) {
+        button('Разобрать деталь…', () => {
+            if (owner !== active || !owner.current()) return;
+            dialog.close();
+            service.inspectQuote(message,quote);
+        });
+    }
     button('Своё действие…', () => draft(''));
     button('Закрыть', () => dialog.close());
     dialog.onclose = () => dialog.remove();

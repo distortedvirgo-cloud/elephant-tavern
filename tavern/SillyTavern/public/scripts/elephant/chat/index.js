@@ -1,3 +1,5 @@
+import { heldText, observable, pinQuote } from './direct.js';
+import { bindSpeakers, canInspect, discussion, inspectQuote, offerMaterials } from './direct-ui.js';
 import { watchMessages, replyCache } from './background.js';
 import { visibleText } from '../stage/visible.js';
 import { render as renderPrompt } from '../game/prompts.js';
@@ -38,24 +40,44 @@ function lastMesId() { return (ctx().chat?.length ?? 0) - 1; }
 function bindGestures() {
     const chatEl = document.getElementById('chat');
     if (!chatEl) return;
+    bindSpeakers(chatEl);
     let start = null;
+    let held = false;
     let pressTimer = null;
     let moved = false;
 
     const clear = () => { clearTimeout(pressTimer); pressTimer = null; };
 
+    chatEl.addEventListener('contextmenu', e => {
+        if (!S().gestures || !e.target.closest('.mes_text') || e.target.closest('button, a, input, textarea')) return;
+        if (start || document.body.classList.contains('ec-sheet-open')) { e.preventDefault(); return; }
+        if (document.getSelection()?.isCollapsed !== false) return;
+        const mes = e.target.closest('.mes');
+        const quote = heldText(e.target,e.clientX,e.clientY);
+        if (!mes || !quote || !globalThis.ElephantGame?.isActive?.()) return;
+        e.preventDefault();
+        openActions(Number(mes.getAttribute('mesid')),quote);
+    });
     chatEl.addEventListener('touchstart', (e) => {
+        clear();
+        held = false;
+        if (start) start.mes.style.transform = '';
+        start = null;
         if (!S().gestures || e.touches.length !== 1) return;
         const mes = e.target.closest('.mes');
-        if (!mes || e.target.closest('textarea, input, button, a, .mes_buttons, .swipe_left, .swipe_right, .mes_edit_buttons, .mes_media_container')) return;
+        if (!mes || e.target.closest('textarea, input, button, a, .et-speaker, .mes_buttons, .swipe_left, .swipe_right, .mes_edit_buttons, .mes_media_container')) return;
         if (mes.querySelector('.edit_textarea')) return;
         start = { x: e.touches[0].clientX, y: e.touches[0].clientY, mes, t: Date.now() };
         moved = false;
         pressTimer = setTimeout(() => {
             if (!moved && start) {
+                if (!mes.isConnected) { start = null; return; }
+                const quote = heldText(e.target,start.x,start.y);
                 haptic('tick');
-                openActions(Number(mes.getAttribute('mesid')));
+                start.mes.style.transform = '';
                 start = null;
+                held = true;
+                openActions(Number(mes.getAttribute('mesid')),quote);
             }
         }, 480);
     }, { passive: true });
@@ -73,6 +95,9 @@ function bindGestures() {
 
     chatEl.addEventListener('touchend', (e) => {
         clear();
+        // The sheet now covers the original press. Suppress its compatibility
+        // click so lifting the finger cannot pick an action or dismiss the sheet.
+        if (held) { held = false; if (e.cancelable) e.preventDefault(); return; }
         if (!start) return;
         const mes = start.mes;
         mes.style.transform = '';
@@ -85,8 +110,8 @@ function bindGestures() {
         if (id !== lastMesId() || ctx().chat[id]?.is_user) return;
         haptic('tick');
         $(mes).find(dx < 0 ? '.swipe_right' : '.swipe_left').first().trigger('click');
-    });
-    chatEl.addEventListener('touchcancel', () => { clear(); if (start) start.mes.style.transform = ''; start = null; });
+    }, { passive:false });
+    chatEl.addEventListener('touchcancel', () => { clear(); held = false; if (start) start.mes.style.transform = ''; start = null; });
 }
 
 // ------------------------------------------------------------------ action sheet
@@ -104,7 +129,7 @@ function closeActions() {
     return open;
 }
 
-function openActions(id) {
+function openActions(id, fragment = '') {
     const c = ctx();
     const msg = c.chat?.[id];
     if (!msg) return;
@@ -112,6 +137,9 @@ function openActions(id) {
     const isLast = id === lastMesId();
     const isChar = !msg.is_user && !msg.is_system;
     const $mes = $(`#chat .mes[mesid="${id}"]`);
+    const game = globalThis.ElephantGame;
+    const translated = msg.extra?.display_text;
+    const quote = fragment && game?.isActive?.() && observable(game.currentState(),msg,fragment);
     const initial = msg.mes;
     const swipe = msg.swipe_id;
     const chatId = c.getCurrentChatId?.();
@@ -119,6 +147,8 @@ function openActions(id) {
     const current = () => ctx().getCurrentChatId?.() === chatId && ctx().chat?.[id] === msg &&
         msg.mes === initial && msg.swipe_id === swipe && lastMesId() === last;
     const primary = [
+        quote && ['quote','fa-quote-left','В черновик'],
+        quote && ['detail','fa-link','Разобрать'],
         ['copy', 'fa-copy', 'Копировать'],
         ['edit', 'fa-pen', 'Изменить'],
         isChar && isLast && ['continue', 'fa-forward', 'Продолжить'],
@@ -135,9 +165,10 @@ function openActions(id) {
         ['checkpoint', 'fa-flag', 'Сохранить точку'],
         ['delete', 'fa-trash-can', isLast ? 'Удалить' : 'Удалить отсюда и ниже', 'ec-danger'],
     ];
-    const text = String(msg.extra?.display_text || msg.mes || '').replace(/<[^>]+>/g, '').trim();
+    const text = visibleText(translated || msg.mes);
+    const preview = quote || text;
     const sheet = $('#ec-actions');
-    sheet.find('.ec-preview').html(`<b>${escapeHtml(msg.name)}</b><span>${escapeHtml(text.slice(0, 160))}${text.length > 160 ? '…' : ''}</span><button type="button" aria-label="Закрыть">×</button>`);
+    sheet.find('.ec-preview').html(`<b>${escapeHtml(msg.name)}</b><span>${escapeHtml(preview.slice(0, 160))}${preview.length > 160 ? '…' : ''}</span><button type="button" aria-label="Закрыть">×</button>`);
     sheet.find('.ec-preview button').on('click', closeActions);
     const buttons = rows => '<div class="ec-buttons">' + rows.filter(Boolean).map(([act, icon, label, cls]) =>
         `<button type="button" class="ec-item ${cls || ''}" data-act="${act}"><i class="fa-solid ${icon}" aria-hidden="true"></i><span>${label}</span></button>`).join('') + '</div>';
@@ -145,7 +176,17 @@ function openActions(id) {
     sheet.find('.ec-list').html(buttons(primary) + group('Иллюстрация', images) + group('Ветки и удаление', manage))
         .off('click').on('click', '.ec-item', async function () {
             closeActions();
-            if (current()) await runAction(this.dataset.act, id, $mes, text, current);
+            if (!current()) return;
+            const action = this.dataset.act;
+            if (action !== 'quote' && action !== 'detail') return runAction(action, id, $mes, text, current);
+            if (!game.isActive() || msg.extra?.display_text !== translated || !observable(game.currentState(),msg,quote)) return;
+            if (action === 'detail') return inspectQuote(msg,quote);
+            const field = document.getElementById('send_textarea');
+            if (!field || field.disabled) return;
+            field.value += (field.value.trim() ? '\n' : '') + '«' + quote + '» — ';
+            field.dispatchEvent(new Event('input',{bubbles:true}));
+            field.focus();
+            field.setSelectionRange(field.value.length,field.value.length);
         });
     sheet.find('details').on('toggle', function () {
         if (!this.open) return;
@@ -358,6 +399,7 @@ function sceneIdeas() {
 }
 
 async function loadIdeas(force = false) {
+    if (!force && globalThis.ElephantGame?.suggestAutomatically?.() === false) return;
     const c = ctx();
     const id = lastMesId();
     const last = c.chat?.[id];
@@ -389,6 +431,7 @@ const TONE = { bold: ['🔥', 'Смело'], careful: ['🛡', 'Осторожн
 
 function renderIdeas(options, current) {
     const $bar = $('#ec-ideas').empty().addClass('ec-show');
+    if (options.length) globalThis.ElephantGame?.markSuggestion?.('shown');
     for (const o of options) {
         const [icon, label] = Object.hasOwn(TONE,o.tone) ? TONE[o.tone] : ['✨', ''];
         const $b = $(`<button class="ec-idea" data-tone="${escapeHtml(o.tone)}"><small>${icon} ${label}</small><span>${escapeHtml(o.ru || o.en)}</span></button>`);
@@ -423,6 +466,7 @@ function useIdea(o, send) {
     if (draft.trim()) send = false;
     const line = globalThis.ElephantGame?.isActive?.() ? o.ru?.trim() || o.en.trim() : o.en?.trim() || o.ru.trim();
     $ta.val((draft.trim() ? draft + '\n' : '') + line).trigger('input');
+    globalThis.ElephantGame?.markSuggestion?.('picked');
     clearIdeas();
     if (send) $('#send_but').trigger('click');
     else $ta.trigger('focus');
@@ -434,7 +478,7 @@ function settingsHtml() {
     const s = S();
     return `<div class="et-group" id="ec_settings">
         <h4 class="et-h">💬 Чат</h4>
-        <label class="et-check"><input type="checkbox" id="ec_gestures" ${s.gestures ? 'checked' : ''}><span>Жесты: свайп последнего ответа — другой вариант, удержание сообщения — меню</span></label>
+        <label class="et-check"><input type="checkbox" id="ec_gestures" ${s.gestures ? 'checked' : ''}><span>Жесты: свайп последнего ответа — другой вариант, удержание фразы — меню и действия с текстом</span></label>
         <label class="et-field">Варианты ответа
             <select id="ec_ideas" class="text_pole">
                 <option value="off" ${s.ideas === 'off' ? 'selected' : ''}>Выключены</option>
@@ -465,6 +509,7 @@ export async function init() {
     });
     for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.GENERATION_STARTED]) if (e) ev.on(e, () => { closeActions(); closeQuick(); clearIdeas(); });
 
+    if (et.CHAT_CHANGED) ev.on(et.CHAT_CHANGED, () => pinQuote(null));
     document.addEventListener('et-settings-refresh', () => {
         const $body = $('#et-sheet-stage .et-sheet-body .et-settings, #elephant_stage_settings .et-settings').first();
         if ($body.length && !$body.find('#ec_settings').length) $body.find('.et-group').first().after(settingsHtml());
@@ -484,5 +529,5 @@ export async function init() {
         st.handleBack = () => closeQuick(true) || closeActions() || original();
         st.__ecBack = true;
     }
-    globalThis.ElephantChat = { openActions, loadIdeas, sceneIdeas, suggestionsEnabled: () => S().ideas !== 'off' };
+    globalThis.ElephantChat = { openActions, canInspect, discussion, inspectQuote, offerMaterials, loadIdeas, sceneIdeas, suggestionsEnabled: () => S().ideas !== 'off' };
 }

@@ -18,7 +18,7 @@ export const games = {
     bargain:'◇ Переговоры', room:'▦ Комната', chat:'✉ Переписка', cards:'♠ Карты',
 };
 
-export function scenePlay(s, report, reply, objects = []) {
+export function scenePlay(s, report, reply, objects = [], adaptive = true) {
     const old = s.play || {};
     const raw = report?.play || {};
     const redact = secretRedactor(s);
@@ -37,7 +37,7 @@ export function scenePlay(s, report, reply, objects = []) {
         const id = place && placeKey(quote).includes(placeKey(place)) ? place : '';
         play.news = [...play.news.filter(item => item.quote !== quote), { quote, place:id, until:s.turn + 6 }].slice(-6);
     }
-    play.pacing = nextPuzzle(old, s.turn);
+    play.pacing = nextPuzzle(old, s.turn, adaptive);
     if (s.enc) return;
     // A suggested line belongs to one present speaker and one visible beat.
     const present = Object.values(s.npcs || {}).filter(n => n.present);

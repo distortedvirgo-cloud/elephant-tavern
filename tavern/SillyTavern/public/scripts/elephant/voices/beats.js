@@ -12,11 +12,33 @@ const cues = [
     ['reveal', /внезапно|вдруг|в этот миг|и тут до (?:неё|него) дошло|suddenly|all at once/iu],
     ['warm', /улыбнул|улыбается|с улыбкой|рассмеял|мягко улыб|\b(?:smiled|smiles|laughed|grinned)\b/iu],
 ];
-export function chooseBeat(texts, direction, aligned) {
+// A lens change is reserved for what the viewpoint character actually sees.
+// Ignore predictions, character dialogue, and someone else falling asleep.
+const blackout = /^(?:ты (?:теряешь|потерял[аи]?) сознание|в глазах (?:у тебя )?потемнело|сознание покинуло тебя|you (?:black(?:ed)? out|(?:lose|lost) consciousness)|your vision (?:fades|faded) to black)(?!\p{L})/iu;
+const wake = /^(?:ты (?:просыпаешься|очнул(?:ась|ся)|проснул(?:ась|ся)|приходишь в себя)|you (?:wake up|woke up|awaken(?:ed)?|regain(?:ed)? consciousness))(?!\p{L})/iu;
+const incoming = /^(?:новое сообщение от|(?:на (?:телефон|экран)\p{L}* )?(?:пришло|поступило|высветилось) (?:новое )?(?:сообщение|смс)|входящее сообщение|(?:incoming|new) (?:text |chat )?message|you (?:receive|received) a (?:text|message))(?!\p{L})/iu;
+
+function moment(lines, cast) {
+    for (let i = 0; i < lines.length; i++) {
+        const text = lines[i];
+        if (!text.endsWith('?')) {
+            if (blackout.test(text)) return {index:i, fx:'blackout'};
+            if (wake.test(text)) return {index:i, fx:'wake'};
+            if (incoming.test(text)) return {index:i, fx:'incoming'};
+        }
+        if (!i || !/[—–-][»”"]?$/u.test(lines[i - 1])) continue;
+        const label = j => (cast?.[j] || lines[j].match(/^([\p{L}’'-]{1,42})[:：]\s/u)?.[1] || '').toLowerCase();
+        if (label(i) && label(i - 1) && label(i) !== label(i - 1)) return {index:i, fx:'interrupt'};
+    }
+}
+
+export function chooseBeat(texts, direction, aligned, cast = direction?.cast) {
     const index = (direction?.beat || 0) - 1;
     const valid = index >= 0 && index < texts.length && aligned;
-    if (valid && direction.fx) return { index, fx: direction.fx };
     const lines = texts.map(text => text.trim().slice(0, 2500));
+    const visible = moment(lines, cast?.length === lines.length ? cast : []);
+    if (valid && direction.fx && visible?.index !== index) return { index, fx: direction.fx };
+    if (visible) return visible;
     for (const [fx, pattern] of cues) {
         const hit = lines.findIndex(t => pattern.test(t) || (fx === 'shout' && /[А-ЯЁA-Z]{4,}[^.!?\n]{0,40}!/u.test(t)));
         if (hit < 0) continue;

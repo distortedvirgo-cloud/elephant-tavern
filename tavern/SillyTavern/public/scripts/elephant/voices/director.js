@@ -12,13 +12,18 @@ export function sceneCue(notes, location, direction, transition) {
         return { kind:'cut', title:'Спустя ' + (mins ? span : hours + ' ' + unit), detail:[cut.time?.slice(11,16), location].filter(Boolean).join(' · ') };
     }
     if (impacts.has(direction?.impact)) return { kind:direction.impact };
-    if (transition && location) return { kind:'cut', title:location, detail:transition.slice(11,16) };
+    if (transition && location) return { kind:'arrival', title:location, detail:transition.slice(11,16) };
     return null;
 }
 
 export function playCue(cue) {
-    if (!cue) return;
+    if (!cue || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches
+        || document.body.matches('.et-drawer-open,.et-sheet-open,.ec-sheet-open,.eg-sheet-open')
+        || document.querySelector('dialog[open],#send_textarea:focus,#chat textarea')) return;
+    const chat = document.getElementById('chat');
+    if (chat && chat.scrollHeight - chat.scrollTop - chat.clientHeight > chat.clientHeight) return;
     document.querySelector('.et-cue')?.remove();
+    document.querySelector('.et-vision')?.remove();
     const layer = document.createElement('div');
     layer.className = 'et-cue et-cue-' + cue.kind;
     layer.setAttribute('aria-hidden', 'true');
@@ -28,7 +33,14 @@ export function playCue(cue) {
         layer.append(cue.title, line);
     }
     document.body.append(layer);
-    setTimeout(() => layer.remove(), cue.title ? 2400 : 1400);
+    function dismiss() {
+        layer.remove();
+        document.removeEventListener('pointerdown', dismiss, true);
+        document.removeEventListener('keydown', dismiss, true);
+    }
+    document.addEventListener('pointerdown', dismiss, { passive:true, capture:true });
+    document.addEventListener('keydown', dismiss, true);
+    setTimeout(dismiss, cue.title ? 1800 : 1400);
 }
 
 export function relation(notes, name) {
@@ -95,6 +107,13 @@ export function focusWords(block, phrase, fx, clue) {
                 close.onclick = () => dialog.close();
                 dialog.onclose = () => dialog.remove();
                 dialog.append(title, 'Ранее — «' + clue.before + '»', document.createElement('hr'), 'Сейчас — «' + phrase + '»', close);
+                const discuss = globalThis.ElephantChat?.discussion?.(clue,phrase);
+                if (discuss) {
+                    const action = document.createElement('button');
+                    action.textContent = 'Обсудить…';
+                    action.onclick = () => { dialog.close(); discuss(); };
+                    close.before(action);
+                }
                 document.body.append(dialog);
                 dialog.showModal();
             };

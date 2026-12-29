@@ -15,6 +15,7 @@ import { MODULE, ctx, toast, log, listProfiles, helperProfileId, hasHelper, call
 import { Effects, AMBIENT_PRESETS } from './effects.js';
 import { MOODS, MOOD_IDS, heuristicScene, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
 import * as SND from './sound.js';
+import { installReadingMode } from './reading.js';
 import { SIZES, loadModels, visualDna, personaLook, personaKey, buildPrompt, generateImage, attachToMessage } from './imagegen.js';
 
 const $ = (...a) => globalThis.jQuery(...a);
@@ -25,6 +26,7 @@ const NEGATIVE_V2 = 'worst quality, low quality, artist name, blurry, jpeg artif
 
 const DEFAULTS = {
     shell: true,
+    readingMode: false,
     effects: true,
     separateVoices: true,
     autoPace: true,
@@ -125,6 +127,7 @@ function chatData() {
 const effects = new Effects();
 let scene = heuristicScene('');
 let shellOn = false;
+let reading;
 let imageBusy = null;
 const playedEvents = new Map(); // mesId -> Set(events) already shown during streaming
 let streamCursor = 0;
@@ -449,7 +452,7 @@ function handleBack() {
         return true;
     }
     if ($('#character_popup').is(':visible')) { $('#character_cross').trigger('click'); return true; }
-    return false;
+    return reading?.wake() || false;
 }
 
 function markHub() {
@@ -806,7 +809,7 @@ async function externalScene(raw, mesId) {
     await whenRevealed();
     if (!valid()) return;
     const before = scene;
-    const parsed = parseSceneJson(JSON.stringify(raw));
+    const parsed = parseSceneJson(JSON.stringify(raw), before);
     if (!parsed) return;
     const changed = parsed.changed || (parsed.location && parsed.location !== before.location);
     applyScene(parsed, { events: false });
@@ -1150,6 +1153,10 @@ async function fillHelperModels($root, force) {
 
 function onSettingChanged(key) {
     const s = S();
+    if (key === 'readingMode' && shellOn) {
+        reading?.dispose();
+        reading = s.readingMode ? installReadingMode() : null;
+    }
     if (['effects','separateVoices','storyArt','sceneObjects'].includes(key)) {
         globalThis.ElephantCore?.voices?.updatePrompt?.();
         globalThis.ElephantCore?.voices?.refresh?.();
@@ -1169,6 +1176,7 @@ function onSettingChanged(key) {
 // ------------------------------------------------------------------ chat lifecycle
 
 function onChatChanged() {
+    reading?.wake();
     imageBusy?.abort();
     imageBusy = null;
     sceneSeq++;
@@ -1235,6 +1243,7 @@ export async function init() {
     if (shellOn) {
         document.body.classList.add('et-shell');
         buildShell();
+        if (S().readingMode) reading = installReadingMode();
     } else {
         // Desktop: effects still run behind the chat, settings sit in the extensions drawer.
         const backdrop = $('<div id="et-backdrop" aria-hidden="true"><div class="et-bd-gradient"></div><img class="et-bd-img et-bd-a" alt=""><img class="et-bd-img et-bd-b" alt=""><div class="et-bd-vignette"></div><div class="et-bd-flash"></div></div>');

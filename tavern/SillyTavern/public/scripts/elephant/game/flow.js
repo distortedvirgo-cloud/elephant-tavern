@@ -1,3 +1,5 @@
+import { waitIntent } from './transition.js';
+
 // Risk words distinguish a consequential question from ordinary dialogue.
 const RISKY = [
     'attack', 'strike', 'hit', 'punch', 'kick', 'stab', 'shoot', 'fight', 'parry', 'dodge', 'block', 'grab', 'tackle', 'wrestle', 'throw',
@@ -19,6 +21,7 @@ export function worthRefereeing(text, state = {}) {
     const line = String(text || '').trim().toLowerCase();
     if (!line || /^(?:\(\(|\[ooc|ooc:)/i.test(line)) return false;
     if (state.enc || state.clocks?.some(c => c.kind === 'threat' && c.filled < c.size)) return true;
+    if (waitIntent(line,state.time)) return false;
     const words = line.replace(/[^\p{L}\p{N}]+/gu,' ').trim();
     if (RISKY.some(word => (' ' + words).includes(' ' + word))) return true;
     if (/^(?:yes|no|okay|ok|thanks|hello|hi|да|нет|ладно|хорошо|спасибо|привет)$/u.test(words)) return false;
@@ -39,11 +42,11 @@ export function puzzleFamily(kind) {
 }
 
 // Per-branch history. Ignoring several offers spaces them farther apart.
-export function nextPuzzle(old, turn) {
+export function nextPuzzle(old, turn, adaptive = true) {
     const previous = old.pacing || {};
     const family = old.task?.kind || old.result?.kind;
     if (!family || old.turn >= turn) return previous;
-    const missed = old.result || old.used ? 0 : Math.min(3, (previous.missed || 0) + 1);
+    const missed = !adaptive || old.result || old.used ? 0 : Math.min(3, (previous.missed || 0) + 1);
     return { last:puzzleFamily(family), missed, after:old.turn + 4 + missed * 2 };
 }
 

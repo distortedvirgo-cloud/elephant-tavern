@@ -1,3 +1,4 @@
+import { waitIntent } from './transition.js';
 import { render } from './prompts.js';
 import { listOf } from './status.js';
 
@@ -20,11 +21,11 @@ export function cutLimit(state, text = '', contested = false, { completedRest = 
     // Keep timed statuses in close-up when planning the next scene. If the
     // story has already shown rest, count its time, still respecting deadlines.
     if (!completedRest && (listOf(state).length || people.some(n => n.present && listOf(n).length))) return 0;
-    let limit = 1440;
+    let limit = waitIntent(text, state.time)?.minutes ?? 1440;
     for (const { plan } of people) {
-        if (!plan?.known || !plan.dueAt || plan.completedAt) continue;
+        if (!plan?.known || !plan.dueAt || plan.completedAt || plan.blocked) continue;
         const remaining = (Date.parse(plan.dueAt + 'Z') - Date.parse(state.time + 'Z')) / 60000;
-        if (Number.isFinite(remaining)) limit = Math.min(limit, Math.max(0, Math.floor(remaining)));
+        if (Number.isFinite(remaining) && remaining >= 0) limit = Math.min(limit, Math.floor(remaining));
     }
     return limit;
 }
@@ -33,13 +34,18 @@ export function pacePrompt(state, text = '', style = 'balanced', contested = fal
     if (ooc.test(text) || state?.enc?.status === 'active') return '';
     const limit = state ? cutLimit(state, text, contested) : 1440;
     const prev = state?.tempo || {};
-    const lead = onward.test(text.trim()) || prev.idle >= (style === 'brisk' ? 1 : 2);
-    const mode = limit < 10 || closeUp.test(text) || text.includes('?') ? 'focus'
+    const wait = state && limit > 0 && waitIntent(text, state.time);
+    const lead = wait || onward.test(text.trim()) || prev.idle >= (style === 'brisk' ? 1 : 2);
+    const mode = (!wait && limit < 10) || closeUp.test(text) || text.includes('?') ? 'focus'
         : lead ? 'lead' : prev.kind === 'choice' ? 'choice' : prev.kind === 'tension' ? 'focus'
             : prev.kind === 'resolution' ? 'bridge' : prev.kind === 'arrival' ? 'land' : 'flow';
+    const target = wait && Date.parse(state.time + 'Z') + limit * 60000;
+    const stop = wait && Number.isFinite(target) ? render('wait_until', {
+        at:new Date(target).toISOString().slice(0,16), minutes:limit,
+    }) : '';
     const timing = state && limit >= 10 && mode !== 'focus' ? render('time_cut') : '';
     return [render('auto_pace'), render('pace_master', {
         mode, style:['brisk','slow'].includes(style) ? style : 'balanced',
         limit:mode === 'focus' ? 0 : limit, previous:prev.kind || 'open',
-    }), timing].filter(Boolean).join('\n');
+    }), timing, stop].filter(Boolean).join('\n');
 }
