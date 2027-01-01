@@ -15,8 +15,10 @@ let noiseBuf = null;
 let enabled = true;
 let volume = 0.6;
 let ambientOn = true;
-let ambient = null; // { key, nodes: [], timers: [] }
+let ambient = null; // { key, parts: [], timer }
 let wantScene = null;
+let fading = null;
+const audible = () => enabled && volume > 0;
 
 const now = () => ac.currentTime;
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -40,18 +42,18 @@ function ensure() {
 
 /** Call from any user gesture: the context may only start then. */
 export function unlock() {
-    if (!enabled) return;
-    if (!ensure()) return;
-    if (ac.state === 'suspended') ac.resume().catch(() => {});
-    if (wantScene && !ambient) setScene(wantScene);
+    if (!audible() || document.hidden || !ensure()) return;
+    if (ac.state === 'suspended') {
+        ac.resume().then(() => setScene(wantScene)).catch(() => {});
+    } else if (wantScene && !ambient) setScene(wantScene);
 }
 
 export function configure({ on = enabled, vol = volume, amb = ambientOn } = {}) {
     enabled = Boolean(on);
-    volume = Math.max(0, Math.min(1, Number(vol)));
+    if (Number.isFinite(Number(vol))) volume = Math.max(0, Math.min(1, Number(vol)));
     ambientOn = Boolean(amb);
     if (master) master.gain.setTargetAtTime(enabled ? volume : 0, now(), 0.05);
-    if (!enabled || !ambientOn) stopAmbient();
+    if (!audible() || !ambientOn) stopAmbient(true);
     else if (wantScene) setScene(wantScene);
 }
 
@@ -128,7 +130,7 @@ export const SOUND_EVENTS = Object.keys(SFX);
 
 const last = {};
 export function play(event) {
-    if (!enabled || !SFX[event] || !ensure() || ac.state !== 'running') return;
+    if (!audible() || document.hidden || !Object.hasOwn(SFX, event) || !ensure() || ac.state !== 'running') return;
     const t = now();
     if (last[event] && t - last[event] < 0.15) return; // the same event twice in one frame
     last[event] = t;
@@ -189,43 +191,69 @@ export function bedFor(scene) {
     if (m === 'sacred') return 'sacred';
     if (m === 'neon') return 'neon';
     if (['cozy', 'romance', 'passion', 'festive'].includes(m) && scene.indoor) return 'fireplace';
-    if (m === 'frost') return 'blizzard';
+    if (m === 'frost' && !scene.indoor && w === 'snow') return 'wind';
     if (!scene.indoor && scene.time === 'night') return 'night';
-    if (m === 'wild') return 'wind';
+    if (m === 'wild' && !scene.indoor) return 'wind';
     return scene.indoor ? 'room' : null;
 }
 
-function stopAmbient() {
+function stopAmbient(immediate = false) {
+    // At most one outgoing bed, even during rapid swipes.
+    if (fading) {
+        clearTimeout(fading.timer);
+        fading.release();
+        fading = null;
+    }
     if (!ambient) return;
     const old = ambient; ambient = null;
-    for (const id of old.timers) clearTimeout(id);
+    clearTimeout(old.timer);
     if (!ac) return;
+    const release = () => {
+        for (const part of old.parts) for (const node of part.nodes) {
+            try { node.stop?.(); } catch { /* already stopped */ }
+            try { node.disconnect(); } catch { /* already disconnected */ }
+        }
+    };
+    if (immediate) return release();
     for (const p of old.parts) p.g.gain.setTargetAtTime(0.0001, now(), 0.8);
-    setTimeout(() => { for (const p of old.parts) for (const n of p.nodes) { try { n.stop?.(); } catch { /* */ } try { n.disconnect(); } catch { /* */ } } }, 3500);
+    fading = { release, timer:setTimeout(() => { release(); fading = null; }, 3500) };
 }
 
 export function setScene(scene) {
     wantScene = scene;
-    const key = enabled && ambientOn ? bedFor(scene) : null;
+    const key = audible() && ambientOn ? bedFor(scene) : null;
+    if (ambBus) ambBus.gain.setTargetAtTime(key === 'rain' && scene.indoor ? 0.12 : 0.35, now(), 0.55);
     if (ambient?.key === key) return;
     if (!key) { stopAmbient(); return; }
-    if (!ac || ac.state !== 'running') return; // starts on the first touch
+    if (!ac || document.hidden || ac.state !== 'running') return; // starts on the first touch
     stopAmbient();
     const bed = BEDS[key]();
-    ambient = { key, parts: bed.parts, timers: [] };
+    ambient = { key, parts: bed.parts, timer: null };
     if (bed.every) {
         const [[lo, hi], fn] = bed.every;
         const me = ambient;
-        const tickOnce = () => { if (ambient !== me) return; try { fn(now() + 0.05); } catch { /* */ } me.timers.push(setTimeout(tickOnce, rnd(lo, hi))); };
-        me.timers.push(setTimeout(tickOnce, rnd(lo, hi)));
+        const tickOnce = () => {
+            if (ambient !== me || document.hidden) return;
+            if (ac.state === 'running') {
+                try { fn(now() + 0.05); } catch { /* optional ambience */ }
+            }
+            me.timer = setTimeout(tickOnce, rnd(lo, hi));
+        };
+        me.timer = setTimeout(tickOnce, rnd(lo, hi));
     }
 }
 
 export function init() {
     const go = () => unlock();
     for (const e of ['pointerdown', 'touchstart', 'keydown']) document.addEventListener(e, go, { passive: true });
-    document.addEventListener('visibilitychange', () => {
+    const visibility = event => {
         if (!ac) return;
-        if (document.hidden) ac.suspend().catch(() => {}); else if (enabled) ac.resume().catch(() => {});
-    });
+        if (document.hidden || event.type === 'freeze') {
+            stopAmbient(true);
+            ac.suspend().catch(() => {});
+        } else if (audible()) {
+            ac.resume().then(() => setScene(wantScene)).catch(() => {});
+        }
+    };
+    for (const type of ['visibilitychange', 'freeze', 'resume']) document.addEventListener(type, visibility);
 }

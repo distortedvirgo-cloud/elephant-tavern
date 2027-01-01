@@ -1,5 +1,6 @@
 import { secretRedactor } from '../game/story-memory.js';
 import { visibleText } from '../stage/visible.js';
+import { displayedMessage } from './background.js';
 
 const normalize = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const key = value => normalize(value).toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim();
@@ -12,7 +13,7 @@ const ooc = /^\s*(?:(?:[([]\s*)?(?:ooc|вне роли)\s*(?:[\])]|[:：\-–—
 // narrator's hidden draft, system text, internal NPC notes or a generated label.
 export function readable(message) {
     if (!message || message.is_user || message.is_system || message.extra?.elephantAbilityReceipt || ooc.test(plain(message.mes))) return '';
-    const line = plain(message.extra?.display_text || message.mes);
+    const line = plain(displayedMessage(message));
     return ooc.test(line) ? '' : line;
 }
 

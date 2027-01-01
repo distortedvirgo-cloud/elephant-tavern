@@ -1,3 +1,4 @@
+import { isAside } from '../game/portrayal.js';
 import { characterSpeechRule } from '../forge/speech.js';
 /*
  * Elephant Core — Director: the character plots, the narrator writes.
@@ -150,6 +151,7 @@ export async function beforeGenerate(_chat, _contextSize, _abort, type) {
         const ui = lastUserIndex(chat);
         if (ui < 0) { setIntent(''); return; }
         const userMsg = chat[ui];
+        if (isAside(userMsg)) { setIntent(''); return; }
         userMsg.extra ??= {};
         const rec = userMsg.extra.elephant_director;
         const name = c.name2;

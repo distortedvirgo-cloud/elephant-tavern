@@ -1,0 +1,164 @@
+/* A dissolve is local to the backdrop. Tweening inherited colours on html
+   recalculates every message and sheet on every frame. */
+:root.et-stage-ready { transition-property:none; }
+
+/* Replace the old single flat tint. --et-rim is a box shadow in finish.css,
+   not a gradient, so using it in a background suppressed the time of day. */
+body.et-shell[data-et-light] { --et-rim: inset 0 1px #ffffff12; }
+body[data-et-light][data-et-time][data-et-weather] #et-backdrop::before,
+body[data-et-light][data-et-time][data-et-weather] #et-backdrop::after {
+    content:none;
+    animation:none;
+}
+body.et-stage #et-backdrop .et-bd-gradient {
+    animation:none;
+    will-change:auto;
+    backface-visibility:visible;
+    inset:0;
+}
+@supports not (color: color-mix(in srgb, black, white)) {
+    body.et-stage #et-backdrop .et-bd-gradient {
+        background:linear-gradient(170deg, var(--et-bg-a), var(--et-bg-b));
+    }
+    body.et-shell #et-header { background:#191823; }
+    body.et-shell #et-header .et-ava-ring {
+        background:linear-gradient(110deg,var(--et-accent),var(--et-accent-2)) border-box;
+    }
+}
+body.et-stage #et-backdrop .et-bd-img {
+    will-change:auto;
+    transform:none;
+    transition:opacity 1.2s ease;
+}
+
+#et-backdrop .et-atmosphere {
+    position:absolute;
+    inset:0;
+    overflow:hidden;
+    pointer-events:none;
+}
+
+/* Warm/cool split lighting with open space in the middle for prose. */
+#et-backdrop .et-rays {
+    position:absolute;
+    inset:0;
+    pointer-events:none;
+    opacity:calc(var(--et-light-level,1) * var(--et-luminance));
+    background:
+        radial-gradient(ellipse 66% 38% at -8% var(--et-source-y), var(--et-key), transparent 78%),
+        radial-gradient(ellipse 47% 60% at 108% 72%, var(--et-fill), transparent 87%),
+        radial-gradient(ellipse 115% 36% at 30% 0, var(--et-fill), transparent),
+        linear-gradient(158deg, transparent 30%, #0c0b18a8 74%, var(--et-ray-light));
+}
+body:not(.et-shell) #et-backdrop .et-rays { --et-luminance:.45; }
+#et-backdrop .et-rays::before,
+#et-backdrop .et-rays::after {
+    content:"";
+    position:absolute;
+    inset:0;
+}
+#et-backdrop .et-rays::before {
+    background:conic-gradient(from calc(180deg - var(--et-incidence)) at -4% -4%,
+        transparent 0deg, var(--et-ray-light) 4deg, transparent 9deg,
+        var(--et-ray-light) 11deg, transparent 12deg, var(--et-ray-light) 19deg, transparent 28deg);
+    -webkit-mask-image:radial-gradient(ellipse 89% 70% at left top, black 20%, transparent);
+    mask-image:radial-gradient(ellipse 89% 70% at left top, black 20%, transparent);
+}
+#et-backdrop .et-rays::after {
+    background:
+        radial-gradient(ellipse 80% 6% at 6% 60%, var(--et-ray-light), transparent),
+        radial-gradient(ellipse 68% 12% at 92% 55%, var(--et-fill), transparent);
+    opacity:.54;
+}
+#et-backdrop .et-enclosed::before {
+    background:linear-gradient(calc(90deg + var(--et-incidence)), transparent 17%,
+        var(--et-ray-light) 19% 23%, transparent 25% 26%, var(--et-ray-light) 27% 29%, transparent 31% 34%,
+        var(--et-ray-light) 36% 43%, transparent 46%);
+    -webkit-mask-image:linear-gradient(145deg, black 5%, transparent 64%);
+    mask-image:linear-gradient(145deg, black 5%, transparent 64%);
+}
+#et-backdrop .et-enclosed::after {
+    background:radial-gradient(ellipse 64% 38% at -5% 90%, var(--et-ray-light), transparent 96%);
+}
+#et-backdrop .et-diffuse::before { opacity:.22; }
+#et-backdrop .et-diffuse::after { opacity:.95; }
+/* Dim reflections on the near plane. Inside, precipitation stays outside
+   the window. No endlessly scrolling texture, including under reduced motion. */
+#et-backdrop .et-wet-glass {
+    position:absolute;
+    inset:0;
+    -webkit-mask-image:linear-gradient(90deg, black, transparent 17% 83%, black);
+    mask-image:linear-gradient(90deg, black, transparent 17% 83%, black);
+    background:
+        radial-gradient(ellipse 4px 8px at 12px 37px,#f2f6ff87, #b9d1ff22 43%, transparent) 0 0/107px 163px,
+        radial-gradient(ellipse 3px 4px at 45px 7px,#dceeff8c, transparent) 0 0/89px 81px,
+        radial-gradient(ellipse 2px 3px at 3px 19px,#fafcffba, transparent) 0 0/31px 67px;
+}
+#et-backdrop .et-enclosed .et-wet-glass {
+    -webkit-mask-image:radial-gradient(ellipse 22% 52% at left var(--et-source-y), black, transparent);
+    mask-image:radial-gradient(ellipse 22% 52% at left var(--et-source-y), black, transparent);
+}
+body.et-shell:is([data-et-light=outside],[data-et-light=inside]) #et-header::after {
+    content:"";
+    pointer-events:none;
+    position:absolute;
+    inset:auto 0 0;
+    height:1px;
+    background:radial-gradient(ellipse 45% 3px at var(--et-source-x) center, var(--et-sunlight), transparent);
+    opacity:calc(.54 * var(--et-light-level,1));
+}
+
+/* Let large system fonts take an extra line while the chat and top
+   controls share the measured height. Preserve every status and tap target. */
+body.et-shell #et-header .et-who-text { flex:1 1 auto; }
+body.et-shell #et-header .et-name-row { flex-wrap:wrap; row-gap:2px; }
+body.et-shell #et-header .et-name { flex:1 1 2.4em; min-width:0; max-width:max-content; }
+body.et-shell #et-header .et-condition-chips { max-width:100%; flex-wrap:wrap; }
+body.et-shell #et-header.et-large-type .eg-condition-icon {
+    width:auto;
+    height:auto;
+    min-width:17px;
+    line-height:1.2;
+}
+@media (max-width:359px) {
+    body.et-shell #et-header.et-large-type .et-ava-wrap { display:none; }
+}
+body.et-shell #et-header .et-ava-wrap.et-monogram::before {
+    content:attr(data-initial);
+    display:grid;
+    place-items:center;
+    position:absolute;
+    inset:0;
+    border-radius:50%;
+    font:600 17px var(--et-interface-font);
+    color:#fff4f8;
+    background:#33283e;
+    background:
+        radial-gradient(ellipse at 28% 0, color-mix(in srgb,var(--et-sunlight,var(--et-rose)) 28%,transparent), transparent 78%),
+        linear-gradient(147deg,#43334f,#191629);
+}
+body.et-stage-paused #et-header :is(.et-ava-ring,.et-hb-cam i),
+body[data-et-light=off] #et-header :is(.et-ava-ring,.et-hb-cam i) { animation:none; }
+
+/* Soft peripheral impacts leave the reading column dark. */
+body.et-stage #et-backdrop .et-bd-flash {
+    -webkit-mask-image:radial-gradient(ellipse 57% 68% at center, transparent 47%, #0009);
+    mask-image:radial-gradient(ellipse 57% 68% at center, transparent 47%, #0009);
+}
+body.et-stage-paused #et-backdrop .et-bd-img,
+body[data-et-light=off] #et-backdrop .et-bd-img { transition:none; }
+@media (prefers-reduced-motion: reduce) {
+    @supports not (color: color-mix(in srgb, black, white)) {
+    body.et-stage #et-backdrop .et-bd-gradient {
+        background:linear-gradient(170deg, var(--et-bg-a), var(--et-bg-b));
+    }
+    body.et-shell #et-header { background:#191823; }
+    body.et-shell #et-header .et-ava-ring {
+        background:linear-gradient(110deg,var(--et-accent),var(--et-accent-2)) border-box;
+    }
+}
+body.et-stage #et-backdrop .et-bd-img { transition:none; }
+    body.et-stage #et-backdrop :is(.et-bd-flash,.et-bd-vignette),
+    body.et-stage #et-slash,body.et-stage #sheld:is(.et-shake,.et-shake-hard),
+    body.et-stage #et-header :is(.et-ava-ring,.et-hb-cam i) { animation:none; }
+}

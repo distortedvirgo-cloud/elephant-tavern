@@ -1,0 +1,23 @@
+const GLYPHS = {
+    hero: 'M12 2 21 6v6q-1 6-9 10-8-4-9-10V6Z M12 7l3 5-3 4-3-4Z',
+    abilities: 'M10 3Q9 11 2 12q7 1 8 9 1-8 8-9-7-1-8-9ZM19 2v6m-3-3h6',
+    people: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20q0-5 8-5t8 5M17 5a4 4 0 0 1 0 7m2 3q3 1 3 5',
+    items: 'M5 8q0-3 7-3t7 3l2 12H3ZM9 5V2h6v3M7 17v-5h10v5M7 14h10',
+    goals: 'M20 11a8 8 0 1 1-7-7M15 12a3 3 0 1 1-3-3m0 3 9-9m-4 0v4h4',
+    log: 'M6 3h12q2 0 2 2v14q0 2-2 2H6q-2 0-2-2V5q0-2 2-2ZM8 8h8m-8 4h8m-8 4h4',
+    map: 'M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3ZM9 3v15m6-12v15',
+    might: 'M6 18 19 5M3 14l7 7M14 3l7 7M2 18l4 4M18 2l4 4',
+    finesse: 'M13 14a6 6 0 1 0-3-3l-8 8v3h4v-3h3v-3h2ZM17 7h.1',
+    insight: 'M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+    charm: 'M12 20 3 11C-1 4 8 1 12 7c4-6 13-3 9 4Z',
+    resolve: 'M12 22Q1 20 6 9l2 3Q13 7 11 2q8 6 8 13 0 6-7 7ZM12 22q-5-3 1-9 4 6-1 9Z',
+    lore: 'M3 4q6-1 9 2 3-3 9-2v15q-6-1-9 2-3-3-9-2ZM12 6v15',
+    passion: 'M12 2 5 14h6l-1 8 9-13h-7Z',
+    combat: 'M3 3h4l12 15-1 1L3 7ZM14 20l6-6m-2 4 4 4M14 7l3-4h4v4l-4 4M8 14l-6 8m2-8 6 6',
+    line: 'M6 4h12q3 0 3 3v7q0 3-3 3h-7l-6 4v-4q-2-.5-2-3V7q0-3 3-3ZM8 9h8m-8 4h4',
+    more: 'M5 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2Z',
+    alarm: 'M21 13a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 8v5l3 2M2 5l3-3M22 5l-3-3',
+    back: 'M20 12H4m7-7-7 7 7 7',
+    next: 'M9 5l7 7-7 7',
+};
+export const glyph = id => `<svg class="eg-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${GLYPHS[id]}"/></svg>`;

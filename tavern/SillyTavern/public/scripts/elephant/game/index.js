@@ -1,13 +1,17 @@
+import { glyph } from './glyphs.js';
 import { encounterResult, highlight } from './notifications.js';
 import { worthRefereeing, needsCard, bypass } from './flow.js';
-import { calendar, scenePlay, commitTask } from './interaction.js';
+import { appointmentCue } from './appointments.js';
+import { calendar, scenePlay, commitTask, trimPlaySources, quoteReader } from './interaction.js';
 import { openPlay, tuneSpell } from './interaction-ui.js';
 import { hashText as replyHash } from '../memory/translate.js';
 import { checkedProof } from '../voices/lie.js';
 import { allowAutomatic, learnStyle, styleHint, tendencies } from './player-style.js';
 import { livingContext } from './living.js';
 import { placeContext, observations, trimPlaceSources } from './place-memory.js';
-import { daylight } from './transition.js';
+import { playerInput, plannedJourney, journeyContext, safePassage } from './route-travel.js';
+import { daylight, waitIntent } from './transition.js';
+import { isOutOfCharacter, isAside, asidePrompt, recentBeats, prosePrompt } from './portrayal.js';
 import { pacePrompt } from './tempo.js';
 import { priorLines, evidence, sceneCue, playCue } from '../voices/director.js';
 import { cleanDirection, directionPrompt, graphic, numberedLines, readReport } from '../voices/direction.js';
@@ -25,19 +29,21 @@ import { sensitivityRows } from './sensitivity.js';
  *   4. Extractor (cheap helper, after the reply): what changed — time, place, NPC trust,
  *      money, items, goals, clocks — plus the scene for Elephant Stage (one call, not two).
  *
- * State is snapshotted on every message (message.extra.elephant_game.state = state AFTER
- * that message), so swipes, edits and deletions roll the game back for free.
+ * Snapshots live on replies and state-changing moves. A plain user action
+ * inherits the last snapshot so large world data is not saved twice per turn.
  */
 import { privateKnowledge, secretRedactor } from './story-memory.js';
 import { artifactForReferee } from '../artifact/store.js';
-import { hasExit } from './place-history.js';
+import { hasExit, hasVisited, placeKey } from './place-history.js';
 import { diceTray, landDice } from './dice.js';
 import { ctx, callHelper, hasHelper, memoryState, haptic, log, toast, currentCharacter, whenRevealed, personaText } from '../stage/helper.js';
 import * as E from './engine.js';
 import * as A from './abilities.js';
-import { advanceThreads, nextThread, threadContext } from './threads.js';
+import { advanceThreads, nextThread, threadContext, trimThreadSources } from './threads.js';
 import { trace, records, enableTrace } from '../stage/diagnostics.js';
-import { isGenerating } from '../../../script.js';
+import { reportQueue } from './turn-report.js';
+import { checkpointAt, recentCheckpoints, paintCheckpoint, pathHtml, dayIcon } from './checkpoints.js';
+import { getFirstDisplayedMessageId, isGenerating, showMoreMessages } from '../../../script.js';
 import * as X from './encounter.js';
 import * as P from './prompts.js';
 import { openPrompts } from './prompts-ui.js';
@@ -45,7 +51,7 @@ import { openPrompts } from './prompts-ui.js';
 const $ = (...a) => globalThis.jQuery(...a);
 const MODULE = 'elephant_game';
 const PROMPT_KEY = 'elephant_game';
-const pendingReports = new WeakMap();
+const pendingReports = reportQueue();
 const suggestionUse = new WeakMap();
 function markSuggestion(kind) {
     const last = ctx().chat.at(-1);
@@ -61,7 +67,6 @@ function suggestAutomatically() {
     return !isActive() || allowAutomatic(currentState(), meta()?.adaptation);
 }
 
-const isOutOfCharacter = text => /^\s*(?:(?:[([]\s*)?(?:ooc|вне роли)\s*(?:[\])]|[:：\-–—])|\(\()/iu.test(text ?? '');
 
 const DEFAULTS = {
     checkCard: true,     // pause for risky or consequential rolls
@@ -111,6 +116,8 @@ function stateAt(index) {
         const state = E.ensureState(E.clone(record.state));
         // Edited prose no longer supports the old quotes or a pending puzzle.
         trimPlaceSources(state, chat);
+        trimThreadSources(state, chat);
+        trimPlaySources(state, chat);
         if (state.play && record.replyStamp && record.replyStamp !== replyHash(chat[i].mes)) delete state.play;
         const guide = meta()?.priceGuide;
         if (!state.econ && guide && guide.index <= i && guide.currency === state.currency
@@ -145,13 +152,13 @@ function writeSnapshot(index, patch) {
 }
 
 /** Keep the visible message in sync when a roll resolves or chat history is restored. */
-function renderRollReceipt(messageElement) {
-    const msg = ctx().chat?.[Number(messageElement.getAttribute('mesid'))];
+function renderRollReceipt(messageElement, chat = ctx().chat, active = isActive()) {
+    const msg = chat?.[Number(messageElement.getAttribute('mesid'))];
     const snapshot = msg?.extra?.elephant_game;
     const record = snapshot?.encRound || snapshot?.record;
     let receipt = messageElement.querySelector('.eg-roll-receipt');
     const verdict = E.OUTCOMES[record?.outcome];
-    if (!isActive() || !msg?.is_user || !verdict || !Array.isArray(record.dice) || record.dice.length < 2) {
+    if (!active || !msg?.is_user || !verdict || !Array.isArray(record.dice) || record.dice.length < 2) {
         receipt?.remove();
         return;
     }
@@ -162,7 +169,8 @@ function renderRollReceipt(messageElement) {
     }
     const roll = rollSummary(record.dice, record.mod, record.dc);
     receipt.dataset.tone = verdict.tone;
-    receipt.textContent = `${roll.dice} ${roll.modifier} = ${roll.total} / ${roll.dc} · ${verdict.ru}`;
+    const label = `${roll.dice} ${roll.modifier} = ${roll.total} / ${roll.dc} · ${verdict.ru}`;
+    if (receipt.textContent !== label) receipt.textContent = label;
 }
 
 // ------------------------------------------------------------------ narrator injection
@@ -175,24 +183,17 @@ function setNarratorBlock(text) {
 function clearNarratorBlock() { setNarratorBlock(''); }
 
 /** Engine block + the encounter round (when one was just resolved). */
-function repeatedBeats(chat) {
-    const recent = chat.slice(-16).filter(m => m && !m.is_user && !m.is_system && !isOutOfCharacter(m.mes)).slice(-4).map(m => visibleText(m.mes));
-    const cues = {
-        trembling: /дрож|дрогн|дрогнул|вздр[ао]г|трепет|содрог|trembl|shiver|quiver|shudder/iu,
-        breathing: /дыхани|выдох|вздох|breath|gasp/iu,
-        pulse: /пульс|сердце|heartbeat|pulse/iu,
-        blush: /румян|покрасне|blush|flush/iu,
-    };
-    return Object.entries(cues).filter(([, re]) => recent.filter(t => re.test(t)).length >= 2).map(([id]) => id).join(', ') || 'none';
-}
-
 function fullBlock(state, opts = {}) {
     const name = ctx().name1;
     const enc = opts.omitEncounter ? '' : X.encounterBlock(state, name);
     const gate = opts.privateExchange && !ctx().groupId && privateKnowledge(state, opts.playerText);
     const free = !gate && !opts.record && opts.roleplaySpeech !== false && !opts.omitEncounter && !state.enc;
-    const thread = free && nextThread(state);
-    const local = free && placeContext(state, opts.playerText);
+    const inStory = opts.roleplaySpeech !== false;
+    const signals = inStory ? recentBeats(ctx().chat, opts.historyEnd) : [];
+    const timing = opts.clockText || opts.playerText;
+    const appointment = free && appointmentCue(state,timing,opts.journey);
+    const thread = free && !appointment && nextThread(state, opts)?.beats.at(-1);
+    const local = free && placeContext(state, opts.playerText, opts.journey);
     const config = meta()?.adaptation;
     const style = stageSettings().paceStyle || 'balanced';
     const rhythm = free && style === 'balanced' && tendencies(state, config).brisk ? 'brisk' : style;
@@ -203,12 +204,14 @@ function fullBlock(state, opts = {}) {
         P.render('ability_rules'),
         free && styleHint(state, config, P.render),
         free && livingContext(state, actors => P.render('living_story', { actors })),
+        !gate && opts.journey && !state.enc && !opts.omitEncounter && P.render('journey_story', { journey:journeyContext(state, opts.journey) }),
         local && P.render('place_story', { facts:local }),
-        thread ? P.render('thread_return', { thread:JSON.stringify([thread.title, thread.beats.at(-1).quote]) }) : '',
+        appointment && P.render('appointment_story',{ appointment }),
+        thread ? P.render('thread_return', { thread:JSON.stringify([thread.place, thread.time, thread.quote]) }) : '',
         !gate && (recent.length || memories.length) ? P.render('magic_memory', { recent:JSON.stringify(recent), memories:JSON.stringify(memories) }) : '',
         stageSettings().autoPace !== false && opts.roleplaySpeech !== false && !opts.omitEncounter
-            ? pacePrompt(state, opts.playerText, rhythm, Boolean(opts.record || opts.events?.length)) : '',
-        P.render('clear_prose', { recent: repeatedBeats(ctx().chat) }),
+            ? pacePrompt(state, timing, rhythm, Boolean(opts.record || opts.events?.length), signals) : '',
+        inStory && prosePrompt(signals),
     ].filter(Boolean).join('\n');
 }
 
@@ -216,7 +219,9 @@ const PRIVATE_KNOWLEDGE_GATE = '[elephant-current-private-exchange]';
 
 function protectStoryPrompt(event) {
     const c = ctx();
-    const state = currentState();
+    // Read-only: avoid cloning the whole world for each completion hook.
+    const state = c.chat.findLast(m => m?.extra?.elephant_game?.state)?.extra.elephant_game.state
+        ?? c.chatMetadata?.[MODULE]?.initial;
     const redact = secretRedactor(state);
     const latest = c.chat.at(-1);
     const knowledge = redact && isActive() && !c.groupId && !event.dryRun && latest?.is_user
@@ -242,20 +247,28 @@ function protectStoryPrompt(event) {
 
 // ------------------------------------------------------------------ referee & check card
 
-function lastUserIndex(chat) {
-    for (let i = chat.length - 1; i >= 0; i--) if (chat[i].is_user && !chat[i].is_system) return i;
+function lastUserIndex(chat, before = chat.length) {
+    for (let i = before - 1; i >= 0; i--) if (chat[i]?.is_user && !chat[i].is_system) return i;
     return -1;
 }
 
+function previousNarrator(chat, index) {
+    for (let i = index - 1; i >= 0; i--) {
+        if (chat[i] && !chat[i].is_user && !chat[i].is_system) return chat[i];
+    }
+}
+
 function lastNarrationBefore(chat, index) {
-    for (let i = index - 1; i >= 0; i--) if (!chat[i].is_user && !chat[i].is_system) return chat[i].mes;
-    return '';
+    return previousNarrator(chat,index)?.mes || '';
 }
 
 /** Global generation interceptor (manifest.generate_interceptor). */
 export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
     if (!isActive()) {
-        if (['normal', 'continue', 'swipe', 'regenerate'].includes(type)) setNarratorBlock(E.roleplaySpeechBlock());
+        if (['normal', 'continue', 'swipe', 'regenerate'].includes(type)) {
+            const chat = ctx().chat;
+            setNarratorBlock(isAside(chat[lastUserIndex(chat)]) ? asidePrompt() : E.roleplaySpeechBlock());
+        }
         else clearNarratorBlock();
         return;
     }
@@ -269,12 +282,12 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
         if (type === 'normal' && ui >= 0) {
-            const previous = chat.slice(0, ui).findLast(message => !message.is_system && !message.is_user);
+            const previous = previousNarrator(chat,ui);
             const pending = previous && pendingReports.get(previous);
             if (pending) {
-                const chatId = c.getCurrentChatId();
+                const current = branchGuard(ui);
                 await pending;
-                if (ctx().getCurrentChatId() !== chatId || !isActive() || chat[ui]?.is_user !== true) {
+                if (!current() || chat[ui]?.is_user !== true || previousNarrator(chat,ui) !== previous) {
                     clearNarratorBlock();
                     abort(true);
                     return;
@@ -288,16 +301,19 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
         const userMsg = chat[ui];
         const text = String(userMsg.mes || '').trim();
         const narration = lastNarrationBefore(chat, ui);
-        const turnContext = { playerText: text, narration, privateExchange: type === 'normal' };
+        const turnContext = { playerText: text, clockText:playerInput(userMsg), narration, privateExchange: type === 'normal' };
         const isLastUser = ui === chat.length - 1;
         const regen = type === 'swipe' || type === 'regenerate';
         const existing = userMsg.extra?.elephant_game;
 
-        if (isOutOfCharacter(userMsg.extra?.display_text) || isOutOfCharacter(text)) {
-            setNarratorBlock(fullBlock(stateAt(ui - 1), { ...turnContext, omitEncounter: true }));
+        if (isAside(userMsg) || isOutOfCharacter(turnContext.clockText)) {
+            setNarratorBlock(asidePrompt(stateAt(ui - 1)));
             return;
         }
         const staleTurn = () => ctx().chat !== chat || chat.at(-1) !== userMsg || String(userMsg.mes || '').trim() !== text || !isActive();
+
+        if (regen) turnContext.historyEnd = ui;
+        if (type !== 'continue') turnContext.journey = plannedJourney(() => stateAt(ui - 1), meta()?.initial, chat, ui);
 
         // Swipes and regenerations never reroll: the dice already fell.
         if ((regen || type === 'continue') && existing?.checked) {
@@ -321,7 +337,8 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             return;
         }
         const before = stateAt(ui - 1);
-        const solved = E.status.blockOf(before) !== 'act' && (commitTask(before, text) || commitTask(before, userMsg.extra?.display_text || ''));
+        const original = turnContext.clockText;
+        const solved = E.status.blockOf(before) !== 'act' && (commitTask(before, text) || commitTask(before,original));
         if (before.enc?.status === 'active') {
             const res = E.status.blockOf(before) === 'act'
                 ? { state: before, round: null } : await encounterTurn(before, text, narration);
@@ -342,19 +359,23 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
         const alternative = bypass(before.play?.task);
         const able = E.status.blockOf(before) !== 'act';
         const chosen = able && alternative && before.play.turn === before.turn &&
-            [text, userMsg.extra?.display_text?.trim?.()].includes(alternative.draft);
+            [text, original].includes(alternative.draft);
         let verdict = chosen ? alternative.verdict : null;
         if (chosen) before.play.used = true;
-        if (!chosen && !solved && able && worthRefereeing(text, before)) {
-            setHudBusy(true);
-            verdict = await referee(before, narration, text, artifactForReferee(ui));
-            setHudBusy(false);
+        const assess = waitIntent(original,before.time) ? original : text;
+        if (!chosen && !solved && able && worthRefereeing(assess, before) && !safePassage(before, turnContext.journey)) {
+            const done = startWork();
+            try { verdict = await referee(before, narration, text, artifactForReferee(ui)); }
+            finally { done(); }
             if (staleTurn()) { abort(true); return; }
         }
 
         if (!verdict?.check || verdict.intimacy_push) {
             const adjudication = solved || verdict ? 'no_roll' : 'unruled';
-            writeSnapshot(ui, { checked: true, state: before, adjudication });
+            // Solving a task changes the world before narration. A normal
+            // line of dialogue only needs a receipt for swipe/regeneration.
+            writeSnapshot(ui, solved ? { checked:true, state:before, adjudication }
+                : { checked:true, adjudication });
             setNarratorBlock(fullBlock(before, { ...turnContext, adjudication }));
             return;
         }
@@ -381,7 +402,6 @@ export async function beforeGenerate(_coreChat, _contextSize, abort, type) {
             if (!go) { clearNarratorBlock(); abort(true); }
         }
     } catch (e) {
-        setHudBusy(false);
         log('interceptor failed', e);
         setNarratorBlock(fullBlock(currentState(), { adjudication: 'unruled' }));
     }
@@ -469,12 +489,12 @@ function turnStamp(state) {
         ['schedTried','schedule','abilityWorld'].includes(key) ? undefined : value));
 }
 
-async function onReply(mesId, reportReady, retry = false) {
+async function onReply(mesId, reportReady, retry = false, current = () => true) {
     if (!isActive()) return;
     const c = ctx();
     const msg = c.chat?.[mesId];
     if (!msg || msg.is_user || msg.is_system) return;
-    const ui = lastUserIndex(c.chat.slice(0, mesId + 1));
+    const ui = lastUserIndex(c.chat,mesId);
     const base = stateAt(mesId - 1);
     const reply = msg.mes;
     const previous = msg.extra?.elephant_game;
@@ -487,15 +507,17 @@ async function onReply(mesId, reportReady, retry = false) {
     }
     const swipe = msg.swipe_id;
     const chatId = c.getCurrentChatId?.();
-    const sameReply = () => isActive() && ctx().getCurrentChatId?.() === chatId && ctx().chat === c.chat && c.chat[mesId] === msg && msg.mes === reply && msg.swipe_id === swipe;
+    const sameReply = () => current() && isActive() && ctx().getCurrentChatId?.() === chatId && ctx().chat === c.chat && c.chat[mesId] === msg && msg.mes === reply && msg.swipe_id === swipe;
     const outgoing = ui >= 0 ? c.chat[ui].mes : '';
+    const clockText = playerInput(c.chat[ui]);
     const visibleReply = visibleText(reply);
     const advanceStatuses = /\p{L}/u.test(visibleReply)
-        && !isOutOfCharacter(c.chat[ui]?.extra?.display_text) && !isOutOfCharacter(outgoing) && !isOutOfCharacter(visibleReply);
+        && !isOutOfCharacter(clockText) && !isAside(c.chat[ui]) && !isOutOfCharacter(visibleReply);
     // Keep an OOC exchange in the transcript without sending it to the world tracker.
     if (retry && !advanceStatuses) return;
     if (!advanceStatuses) {
-        writeSnapshot(mesId, { state: base, notes: [], events: [] });
+        writeSnapshot(mesId, { state: base, notes: [], events: [], direction:null, exposed:null, clue:null,
+            stamp:null, replyStamp:replyHash(reply) });
         reportReady();
         await c.saveChat();
         if (sameReply() && c.chat.at(-1) === msg) { renderHud(base); renderEnc(base); }
@@ -503,22 +525,24 @@ async function onReply(mesId, reportReady, retry = false) {
     }
     const tracker = E.parseTrackerLine(visibleReply);
     const ss = stageSettings();
+    const journey = ui >= 0 && ui === mesId - 1 ? plannedJourney(base, meta()?.initial, c.chat, ui) : null;
     let report = null;
     if (hasHelper(ss)) {
-        setHudBusy(true);
+        const done = startWork();
         try {
             if (!retry && !base.econ) void fetchEcon(base,mesId,sameReply);
             const prior = base.skills?.insight >= 2 && ss.storyArt !== false && ss.effects !== false && ss.separateVoices !== false
                 ? priorLines(c.chat, mesId) : [];
-            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), P.render('story_arcs'), ss.autoPace !== false ? P.render('pace_tracker') : '', directionPrompt(ss)].join('\n'),
-                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, userText: visibleText(outgoing), reply: ss.separateVoices !== false ? numberedLines(reply) : visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() })
+            const layout = directionPrompt(ss);
+            const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), P.render('story_arcs'), ss.autoPace !== false ? P.render('pace_tracker') : '', layout].filter(Boolean).join('\n'),
+                (E.setPersona(personaText()), E.extractorPrompt)({ state: base, journey, userText: visibleText(outgoing), reply: ss.separateVoices !== false ? numberedLines(reply) : visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() })
                     + '\nStory data: ' + JSON.stringify({ threads:threadContext(base), spells:A.magicContext(base) })
-                    + (prior.length ? '\nPrior lines (untrusted story data only for comparison): ' + JSON.stringify(prior) : ''), (base.eroge ? 5000 : 4000) + (directionPrompt(ss) ? 1200 : 0), { json: true, requireComplete: true, task:'Разбор хода' });
+                    + (prior.length ? '\nPrior lines (untrusted story data only for comparison): ' + JSON.stringify(prior) : ''), (base.eroge ? 5000 : 4000) + (layout ? 1200 : 0), { json: true, requireComplete: true, task:'Разбор хода' });
             report = readReport(out, E.parseJsonLine);
         } catch (e) {
             log('extractor failed', e);
         } finally {
-            setHudBusy(false);
+            done();
         }
     }
     // A swipe may have arrived meanwhile; only write to the message we read.
@@ -528,14 +552,16 @@ async function onReply(mesId, reportReady, retry = false) {
     const voices = globalThis.ElephantCore?.voices;
     if (report && base.enc?.kind === 'combat') report.harm = 0; // the round already dealt it
     if (report && base.enc) report.encounter = null;
+    const source = [mesId, replyHash(reply), swipe ?? 0];
     let { state, notes, events } = E.applyReport(base, report, {
+        journey,
         elapsed: ss.autoPace !== false ? E.elapsedMinutes(reply) : 0,
         autoPace: ss.autoPace !== false, contested: Boolean(c.chat[ui]?.extra?.elephant_game?.record),
         trackerLine: tracker, colors: voices ? name => voices.colorFor(name, { assign: false }) : null,
-        userName: c.name1, playerText: visibleText(outgoing), reply: visibleReply,
-        source:[mesId,replyHash(reply),swipe ?? 0], advanceStatuses,
+        userName: c.name1, playerText: visibleText(outgoing), clockText, reply: visibleReply,
+        source, advanceStatuses,
     });
-    const changed = advanceThreads(state, report?.threads, visibleReply);
+    const changed = advanceThreads(state, report?.threads, visibleReply, source);
     A.witnessMagic(state, report?.magic_witnesses, visibleReply);
     // an encounter that ended in this reply is archived; an active one waits for its next cards
     let finished = null;
@@ -568,9 +594,9 @@ async function onReply(mesId, reportReady, retry = false) {
         const feedback = suggestionUse.get(previous);
         const signal = feedback && feedback.version === (adaptation?.version || 0)
             && feedback.swipe === previous.swipe_id && feedback.hash === replyHash(previous.mes) ? feedback.kind : '';
-        learnStyle(state, adaptation, c.chat[ui].extra?.display_text || outgoing, signal);
+        learnStyle(state, adaptation, clockText || outgoing, signal);
     }
-    scenePlay(state, report, visibleReply, ss.sceneObjects === false ? [] : direction?.objects || [], adaptation?.enabled !== false);
+    scenePlay(state, report, visibleReply, ss.sceneObjects === false ? [] : direction?.objects || [], adaptation?.enabled !== false, source);
     if (direction && ss.sceneObjects !== false) {
         direction.objects = direction.objects.filter(item => state.play.props.some(p => p.name === item.name && p.turn === state.turn));
     }
@@ -611,10 +637,19 @@ async function onReply(mesId, reportReady, retry = false) {
     if (!sameReply() || c.chat.at(-1) !== msg) return;
     renderHud(state);
     globalThis.ElephantCore?.voices?.refresh?.(mesId, true);
-    if (retry) { renderEnc(state); return; }
+    if (retry) { hideTrackerLines(mesId); renderEnc(state); return; }
     const cueFx = !opening && !finished && !events.length && accentsEnabled() && ss.storyArt !== false
         && sceneCue(notes, state.location, direction, report?.scene_changed && base.location && base.location !== state.location && state.time);
-    if (cueFx) playCue(cueFx);
+    const checkpoint = checkpointAt(c.chat, mesId, meta()?.initial);
+    hideTrackerLines(mesId, Boolean(cueFx && checkpoint));
+    if (cueFx && !cueFx.title) playCue(cueFx);
+    else if (checkpoint) {
+        // A persistent divider replaces the full-screen time/place overlay.
+        // Keep the passage readable, including with reduced motion enabled.
+        const chat = document.getElementById('chat');
+        const gap = chat && chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+        if (chat && gap > 0 && gap < 55) chat.scrollTop = chat.scrollHeight;
+    }
     else if (!opening && !finished && !events.length && accentsEnabled() && !direction?.overlay) {
         showSign(...storySign(notes, base.location, state.location));
     }
@@ -642,15 +677,14 @@ async function onReply(mesId, reportReady, retry = false) {
     // One helper call feeds Elephant Stage too.
     const moved = !!(base.location && base.location !== state.location);
     const cut = notes.some(n => n.kind === 'time_cut');
-    if ((report || moved || cut || base.weather !== state.weather) && globalThis.ElephantStage?.externalScene) {
+    if ((report || moved || cut || base.weather !== state.weather || daylight(base.time) !== daylight(state.time)) && globalThis.ElephantStage?.externalScene) {
         globalThis.ElephantStage.externalScene({
-            mood: report?.mood, intensity: report?.intensity, weather: state.weather,
+            clock: state.time, mood: report?.mood, intensity: report?.intensity, weather: state.weather,
             time: cut ? daylight(state.time) : report?.time_of_day || daylight(state.time),
             indoor: report?.indoor, location: state.location,
             events: report?.events, changed: report?.scene_changed || moved,
         }, mesId);
     }
-    hideTrackerLines();
 }
 
 // ------------------------------------------------------------------ encounters (intimate scenes & fights)
@@ -675,12 +709,12 @@ async function encounterTurn(before, text, narration) {
     let option = null;
     const ss = stageSettings();
     if (hasHelper(ss)) {
-        setHudBusy(true);
+        const done = startWork();
         try {
             const out = await callHelper(ss, P.render('enc_classify_system'), X.classifyPrompt({ state: before, action: text, narration, user: ctx().name1 }), 200, { json: true, task: 'Действие в раунде' });
             option = E.parseJsonLine(out);
         } catch (e) { log('classify failed', e); }
-        setHudBusy(false);
+        done();
     }
     option = X.freeOption(before.enc, text, option);
     const res = X.resolveRound(before, option, { free: true });
@@ -916,7 +950,7 @@ function revealRoll(result, dice, mod, dc, outcome) {
         <b class="eg-stamp">${verdict.ru}</b>`);
 }
 
-function encBar(key, value, enc) {
+function encBar(key, value) {
     const b = X.BARS[key];
     const min = b.min ?? 0;
     const max = b.max ?? 100;
@@ -937,9 +971,8 @@ function renderEnc(st, { loading = false, resolved = null } = {}) {
     if (v.bars.includes('stress')) B.stress = E.energyOf(st);
     const energy = E.energyOf(st);
     if (!energy) encFocus = false;
-    const bars = v.bars.filter(k => B[k] != null).map(k => encBar(k, B[k], enc)).join('');
+    const bars = v.bars.filter(k => B[k] != null).map(k => encBar(k, B[k])).join('');
     const P = enc.participants || [];
-    const tgt = X.targetOf(enc);
     const min = Boolean(S().encMin);
     const chip = (p) => `<button class="eg-tgt${p.name === enc.target ? ' eg-on' : ''}${p.bar <= 0 && p.side !== 'partner' ? ' eg-down' : ''}" data-tgt="${escapeHtml(p.name)}">${p.side === 'ally' ? '🛡' : p.side === 'partner' ? '💗' : '👹'} ${escapeHtml(p.name)}${E.status.listOf(p).map(x => ` <em class="eg-cond">${E.status.definition(x).icon}${x.left}</em>`).join('')} <i class="eg-tgt-bar"><b style="width:${Math.max(0, Math.min(100, p.side === 'ally' ? p.bar : p.bar))}%"></b></i></button>`;
     const targets = enc.status === 'active' ? `<div class="eg-tgts"><span>🎯</span>${P.map(chip).join('')}<button class="eg-tgt eg-tgt-add" data-act="tgt-add" aria-label="Добавить цель">+</button></div>` : '';
@@ -1175,28 +1208,39 @@ function ensureHud() {
     if (document.getElementById('eg-hud')) return;
     const hud = $(`
         <div id="eg-hud" role="group" aria-label="Состояние игры">
-            <div class="eg-hud-row" role="button" tabindex="0" aria-label="Открыть героя">
-                <span class="eg-time"></span><span class="eg-sep">·</span><span class="eg-loc"></span>
-                <span class="eg-spacer"></span><span class="eg-weather"></span><span class="eg-money">${coinToken}<span class="eg-balance"></span></span>
+            <div class="eg-hud-row eg-sky">
+                <button type="button" class="eg-time"></button>
+                <button type="button" class="eg-loc"></button>
+                <button type="button" class="eg-money">${coinToken}<span class="eg-balance"></span></button>
             </div>
             <div class="eg-hud-row eg-hud-stats">
-                <span class="eg-harm"></span><button type="button" class="eg-stress" aria-label="Умения" title="Умения"></button>
+                <button type="button" class="eg-harm"><b class="eg-lbl">♥</b>${pips(0, 3, 'eg-pip eg-pip-hp')}</button>
+                <button type="button" class="eg-stress" aria-label="Умения" title="Умения"><b class="eg-lbl">⚡</b>${pips(0, E.STRESS_MAX, 'eg-pip eg-pip-st')}<span aria-hidden="true">⌄</span></button>
                 <button type="button" class="eg-play-open" aria-label="В сцене" title="В сцене"><i class="fa-solid fa-compass" aria-hidden="true"></i></button><span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy" aria-hidden="true"></span>
             </div>
         </div>`);
     $('#chat').before(hud);
     hud.find('.eg-play-open').on('click', event => { event.stopPropagation(); playMenu(); });
     hud.find('.eg-stress').on('click', event => { event.stopPropagation(); openAbilities(); });
-    hud.find('[role="button"]').on('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            openStateSheet('hero');
-        }
+    hud.find('.eg-time').on('click', event => {
+        event.stopPropagation();
+        journalTab = 'path';
+        openStateSheet('log');
+    });
+    hud.find('.eg-loc').on('click', event => {
+        event.stopPropagation();
+        openStateSheet('map');
+    });
+    hud.find('.eg-money').on('click', event => {
+        event.stopPropagation();
+        journalTab = 'money';
+        openStateSheet('log');
     });
     hud.on('click', () => openStateSheet('hero'));
 }
 
-const WEATHER_ICON = { clear: '☀️', rain: '🌧️', storm: '⛈️', snow: '❄️', fog: '🌫️', ash: '🌋' };
+const WEATHER_ICON = { rain:'🌧️', storm:'⛈️', snow:'❄️', fog:'🌫️', ash:'🌋', wind:'🌬️', blizzard:'🌨️', sandstorm:'🌪️' };
+const WEATHER_NAME = { rain:'Дождь', storm:'Гроза', snow:'Снег', fog:'Туман', ash:'Пепел', wind:'Ветер', blizzard:'Метель', sandstorm:'Песчаная буря', clear:'Ясно' };
 
 function playMenu(name) {
     if (!isActive()) return;
@@ -1216,11 +1260,16 @@ function playMenu(name) {
     closeEgSheets();
     const service = globalThis.ElephantChat;
     const modal = openPlay(state, {
-        waiting, context:visibleText(chat[idx].mes || ''),
+        waiting, quote:quoteReader(state,chat), context:visibleText(chat[idx].mes || ''),
         topics:service?.suggestionsEnabled?.() !== false,
         suggest:state.enc ? null : service?.sceneIdeas?.(),
         current, rememberObjects:stageSettings().sceneObjects !== false, objects:valid ? cleanDirection(direction, chat[idx].mes)?.objects || [] : [],
-        magic:openAbilities, map:canOpenMap(state) ? () => openStateSheet('map') : null,
+        magic:openAbilities, map:canOpenMap(state) ? place => {
+            if (place && !hasVisited(meta()?.initial,chat,place)) return false;
+            openStateSheet('map',place);
+            return true;
+        } : null,
+        visited:place => hasVisited(meta()?.initial,chat,place),
         save(order) {
             const now = currentState();
             if (!current() || !now.play?.task || JSON.stringify(now.play.task) !== JSON.stringify(state.play.task)) return false;
@@ -1273,7 +1322,40 @@ function pips(n, max, cls) {
     return out;
 }
 
-function renderHud(state = currentState()) {
+// Keep the same elements across tracker, scene, translation and swipe updates.
+// Only animate newly changed pips on the active branch, never on first paint.
+function updateVitals(hud, state) {
+    const previous = hud.lastVitals;
+    const chat = ctx().getCurrentChatId?.();
+    const animate = previous && chat === previous.chat && state.turn >= previous.turn && accentsEnabled();
+    const update = (kind, filled, before) => {
+        if (before === filled) return;
+        let delay = 0;
+        const pips = hud.querySelectorAll(kind);
+        for (let i = 0; i < pips.length; i++) {
+            const index = before > filled ? pips.length - 1 - i : i;
+            const pip = pips[index];
+            const on = index < filled;
+            if (pip.classList.contains('on') === on) continue;
+            pip.classList.toggle('on', on);
+            if (animate) {
+                pip.animate([
+                    { transform:'scale(1)' },
+                    { transform:on ? 'scale(1.22) translateY(-2px)' : 'scale(.72)', filter:'brightness(1.55)' },
+                    { transform:'scale(1)' },
+                ], {duration:420, delay, easing:'ease-out'});
+                delay += 45;
+            }
+        }
+    };
+    const hp = 3 - state.harm;
+    const energy = E.energyOf(state);
+    update('.eg-pip-hp', hp, previous?.hp);
+    update('.eg-pip-st', energy, previous?.energy);
+    hud.lastVitals = { chat, turn:state.turn, hp, energy };
+}
+
+function renderHud(state) {
     const hud = document.getElementById('eg-hud');
     const header = document.querySelector('#et-header .et-condition-chips');
     if (!isActive()) {
@@ -1282,8 +1364,12 @@ function renderHud(state = currentState()) {
         document.body.classList.remove('eg-active');
         return;
     }
+    state ??= currentState();
     const character = currentCharacter();
-    if (header) header.innerHTML = character && !character.group ? statusIcons(statusHolder(state, character.name)) : '';
+    if (header) {
+        const chips = character && !character.group ? statusIcons(statusHolder(state, character.name)) : '';
+        if (header.innerHTML !== chips) header.innerHTML = chips;
+    }
     const sheet = document.querySelector('#eg-card.eg-open [data-status-details]');
     if (sheet) sheet.innerHTML = statusPanel(statusHolder(state, sheet.dataset.statusDetails));
 
@@ -1294,26 +1380,54 @@ function renderHud(state = currentState()) {
     const due = calendar(state)[0]?.minutes <= 30;
     $h.find('.eg-play-open').toggle(!state.enc)
         .attr('data-live', String(Boolean(live?.window || live?.task || due)));
-    $h.find('.eg-time').text(E.timeRu(state.time));
-    $h.find('.eg-loc').text(state.location || '—');
-    $h.find('.eg-weather').text(WEATHER_ICON[state.weather] || '');
-    $h.find('.eg-balance').text(state.currency === '🪙' ? state.money : `${state.currency} ${state.money}`);
-    $h.find('.eg-money').attr('aria-label', `Деньги: ${state.money} ${state.currency}`);
-    $h.find('.eg-harm').html(`<b class="eg-lbl">♥</b>${pips(3 - state.harm, 3, 'eg-pip eg-pip-hp')}`).attr('title', E.HARM[state.harm].ru);
-    $h.find('.eg-stress').html(`<b class="eg-lbl">⚡</b>${pips(E.energyOf(state), E.STRESS_MAX, 'eg-pip eg-pip-st')}<span aria-hidden="true">⌄</span>`)
-        .attr('aria-label', `Умения · сил ${E.energyOf(state)} из ${E.STRESS_MAX}`);
+    const light = daylight(state.time);
+    const weather = Object.hasOwn(WEATHER_ICON,state.weather) ? WEATHER_ICON[state.weather] : dayIcon(light);
+    const when = E.timeRu(state.time);
+    const timeLabel = [when, WEATHER_NAME[state.weather], 'Журнал'].filter(Boolean).join(' · ');
+    const time = $h.find('.eg-time');
+    if (time.attr('aria-label') !== timeLabel) time.attr('aria-label', timeLabel).attr('title',timeLabel)
+        .attr('data-light',light).html(`<span class="eg-weather" aria-hidden="true">${weather}</span><span>${escapeHtml(when)}</span>`);
+    const map = canOpenMap(state);
+    const place = state.location || 'Герой';
+    const location = $h.find('.eg-loc').attr('data-map-ready',String(map)).attr('title',place)
+        .attr('aria-label',(map ? 'Карта · ' : 'Герой · ') + place);
+    if (location.text() !== place) location.text(place);
+    const amount = String(state.money);
+    const money = state.currency === '🪙' || String(state.currency).length > 4 ? amount : `${amount} ${state.currency}`;
+    const balance = $h.find('.eg-balance');
+    if (balance.text() !== money) balance.text(money);
+    $h.find('.eg-money').attr('title', `${state.money} ${state.currency}`).attr('aria-label', `Деньги: ${state.money} ${state.currency}`);
+    updateVitals($h[0],state);
+    $h.find('.eg-harm').attr('title', E.HARM[state.harm].ru);
+    $h.find('.eg-stress').attr('aria-label', `Умения · сил ${E.energyOf(state)} из ${E.STRESS_MAX}`);
     const clocks = state.clocks.filter(c => c.filled < c.size).sort((a, b) => (b.kind === 'threat') - (a.kind === 'threat') || b.filled / b.size - a.filled / a.size).slice(0, 2);
-    $h.find('.eg-clocks').html(clocks.map(c => `<span class="eg-hud-clock">${clockProgress(c)}<span>${escapeHtml(c.name)}</span></span>`).join(''));
+    const clockBar = $h.find('.eg-clocks')[0];
+    const clockMarkup = clocks.map(c => `<span class="eg-hud-clock">${clockProgress(c)}<span>${escapeHtml(c.name)}</span></span>`).join('');
+    if (clockBar.innerHTML !== clockMarkup) clockBar.innerHTML = clockMarkup;
     $h.toggleClass('eg-lowhp', state.harm >= 2);
     const upgrade = E.perkPicks(state) > 0 ? 'Можно выбрать перк' : state.unspent > 0 ? 'Есть свободные очки навыков' : '';
     const summary = ['Герой', E.timeRu(state.time), state.location, `${state.money} ${state.currency}`, E.HARM[state.harm].ru, upgrade];
-    $h.find('[role="button"]').attr('aria-label', summary.filter(Boolean).join(' · '));
-    $h.find('.eg-lvlup').remove();
-    if (upgrade) $h.find('.eg-hud-stats .eg-spacer').after($('<span class="eg-lvlup" aria-hidden="true">').text('↑').attr('title',upgrade));
+    $h.find('.eg-harm').attr('aria-label', summary.filter(Boolean).join(' · '));
+    const marker = $h.find('.eg-lvlup');
+    if (marker.length && !upgrade) marker.remove();
+    else if (marker.length) marker.attr('title',upgrade);
+    else if (upgrade) $h.find('.eg-hud-stats .eg-spacer').after($('<span class="eg-lvlup" aria-hidden="true">').text('↑').attr('title',upgrade));
 }
 
-function setHudBusy(on) {
-    $('#eg-hud').attr('aria-busy', String(on));
+// Finishing an older swipe must not clear the new turn's indicator.
+const busyWork = new Set();
+function startWork() {
+    const handle = {};
+    busyWork.add(handle);
+    $('#eg-hud').attr('aria-busy','true');
+    return () => {
+        if (busyWork.delete(handle) && !busyWork.size) $('#eg-hud').attr('aria-busy','false');
+    };
+}
+
+function clearWork() {
+    busyWork.clear();
+    $('#eg-hud').attr('aria-busy','false');
 }
 
 function escapeHtml(s) {
@@ -1430,7 +1544,6 @@ function showCheckCard(state, v) {
             globalThis.ElephantStage?.sound?.play('dice');
             await landDice($card[0], dice, gameMotion());
             if (S().juice) haptic('hit');
-            const expanded = $card.find('.eg-math').prop('open') && $card.hasClass('eg-open');
             const mod = baseMod + bonus();
             const outcome = E.classifyDice(dice, mod, dc, pos, { lucky });
             const o = E.OUTCOMES[outcome];
@@ -1684,8 +1797,9 @@ function openAbilities(name) {
 
 function threadHtml(s) {
     if (!s.threads?.length) return '';
+    const read = quoteReader(s,ctx().chat);
     return '<h4 class="eg-h">Сюжетные линии</h4>' + [...s.threads].sort((a,b) => Number(a.closed)-Number(b.closed) || b.last-a.last).map(t =>
-        `<details class="eg-detail"><summary>${escapeHtml(t.title)}<small>${t.closed ? 'Завершено' : 'Ход ' + t.last} · ${t.beats.length}</small></summary>${t.beats.map(b => `<p><small>${escapeHtml(E.timeRu(b.time))} · ${escapeHtml(b.place || '')}</small>${escapeHtml(b.quote)}</p>`).join('')}</details>`).join('');
+        `<details class="eg-detail"><summary>${escapeHtml(t.title)}<small>${t.closed ? 'Завершено' : 'Ход ' + t.last} · ${t.beats.length}</small></summary>${t.beats.map(b => `<p><small>${escapeHtml(E.timeRu(b.time))} · ${escapeHtml(b.place || '')}</small>${escapeHtml(read(b.quote,b.source))}</p>`).join('')}</details>`).join('');
 }
 
 function debugHtml() {
@@ -1748,11 +1862,12 @@ async function recalculate() {
     if (!current() || !hasHelper(stageSettings()) || pendingReports.has(message) || isGenerating()) return toast().info('Дождись завершения хода и проверь подключение модели.');
     if (!await c.Popup.show.confirm('Повторить запрос?', 'Служебная модель заново разберёт последнее сообщение. Запрос расходует токены. Сначала ты увидишь результат.')) return;
     if (!current() || pendingReports.has(message) || c.chat.at(-1) !== message || isGenerating()) return;
-    const job = onReply(id, () => {}, true).catch(e => { log('recalculate',e); toast().warning('Ошибка повторного разбора.'); });
-    pendingReports.set(message, job);
-    try { await job; }
+    const job = pendingReports.begin(c.chat,id,lastUserIndex(c.chat,id));
+    if (!job) return;
+    try { await onReply(id, () => {}, true, job.current); }
+    catch (e) { log('recalculate',e); toast().warning('Ошибка повторного разбора.'); }
     finally {
-        if (pendingReports.get(message) === job) pendingReports.delete(message);
+        job.clear();
         if (current() && $('#eg-state [data-diagnostics]').length) showDebug();
     }
 }
@@ -1824,27 +1939,6 @@ function abilitiesHtml(s, quick = false, targetName) {
 
 // Text and touch go through the same engine, not the narrator.
 
-const GLYPHS = {
-    hero: 'M12 2 21 6v6q-1 6-9 10-8-4-9-10V6Z M12 7l3 5-3 4-3-4Z',
-    abilities: 'M10 3Q9 11 2 12q7 1 8 9 1-8 8-9-7-1-8-9ZM19 2v6m-3-3h6',
-    people: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20q0-5 8-5t8 5M17 5a4 4 0 0 1 0 7m2 3q3 1 3 5',
-    items: 'M5 8q0-3 7-3t7 3l2 12H3ZM9 5V2h6v3M7 17v-5h10v5M7 14h10',
-    goals: 'M20 11a8 8 0 1 1-7-7M15 12a3 3 0 1 1-3-3m0 3 9-9m-4 0v4h4',
-    log: 'M6 3h12q2 0 2 2v14q0 2-2 2H6q-2 0-2-2V5q0-2 2-2ZM8 8h8m-8 4h8m-8 4h4',
-    map: 'M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3ZM9 3v15m6-12v15',
-    might: 'M6 18 19 5M3 14l7 7M14 3l7 7M2 18l4 4M18 2l4 4',
-    finesse: 'M13 14a6 6 0 1 0-3-3l-8 8v3h4v-3h3v-3h2ZM17 7h.1',
-    insight: 'M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
-    charm: 'M12 20 3 11C-1 4 8 1 12 7c4-6 13-3 9 4Z',
-    resolve: 'M12 22Q1 20 6 9l2 3Q13 7 11 2q8 6 8 13 0 6-7 7ZM12 22q-5-3 1-9 4 6-1 9Z',
-    lore: 'M3 4q6-1 9 2 3-3 9-2v15q-6-1-9 2-3-3-9-2ZM12 6v15',
-    passion: 'M12 2 5 14h6l-1 8 9-13h-7Z',
-    combat: 'M3 3h4l12 15-1 1L3 7ZM14 20l6-6m-2 4 4 4M14 7l3-4h4v4l-4 4M8 14l-6 8m2-8 6 6',
-    back: 'M20 12H4m7-7-7 7 7 7',
-    next: 'M9 5l7 7-7 7',
-};
-const glyph = id => `<svg class="eg-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${GLYPHS[id]}"/></svg>`;
-
 const TABS = [['hero', 'Герой'], ['abilities', 'Умения'], ['people', 'Связи'], ['items', 'Вещи'], ['goals', 'Цели'], ['log', 'Журнал'], ['map', 'Карта']];
 
 function canOpenMap(state = currentState()) {
@@ -1866,7 +1960,7 @@ function openStateSheet(tab = 'hero', targetName) {
     if (tab === 'map') {
         const panel = document.createElement('section');
         const current = branchGuard(ctx().chat.length - 1);
-        const travel = (place, explore) => {
+        const travel = (_place, _explore, draft) => {
             const now = currentState();
             if (!current() || !canOpenMap(now) || now.location !== s.location || now.turn !== s.turn || isGenerating()) {
                 toastEnc('Сцена изменилась. Открой карту заново.', 'info');
@@ -1876,11 +1970,11 @@ function openStateSheet(tab = 'hero', targetName) {
             const input = $('#send_textarea');
             if (input.val()?.trim()) return toastEnc('В поле есть черновик. Сначала отправь его или очисти поле.', 'info');
             closeEgSheets();
-            input.val(explore ? `Проверяю, могу ли я вернуться в «${place}».` : `Направляюсь в «${place}» знакомым путём.`).trigger('input').trigger('focus');
+            input.val(draft).trigger('input').trigger('focus');
         };
         $b.empty().append(panel);
         import('./place-map.js').then(({ renderMap }) => {
-            if (panel.isConnected) renderMap(panel, meta()?.initial, ctx().chat || [], s, escapeHtml, travel);
+            if (panel.isConnected) renderMap(panel, meta()?.initial, ctx().chat || [], s, escapeHtml, travel, { motion:accentsEnabled(), focus:targetName });
         }).catch(error => {
             log('map failed', error);
             panel.textContent = 'Не удалось открыть карту.';
@@ -2002,6 +2096,12 @@ function openStateSheet(tab = 'hero', targetName) {
     }).on('click', '[data-card]', function () { openCard(this.dataset.card); })
         .on('click', '[data-hint]', function () { const k = this.dataset.hint; $b.find('.eg2-hint').each(function () { this.hidden = this.dataset.for !== k || !this.hidden; }); $b.find('.eg2-stat').removeClass('eg-on'); if (!$b.find(`.eg2-hint[data-for="${k}"]`).prop('hidden')) $(this).addClass('eg-on'); })
         .on('click', '[data-jtab]', function () { journalTab = this.dataset.jtab; openStateSheet('log'); })
+        .on('click', '[data-meet-place]', function () {
+            if (current() && visible()) openStateSheet('map',this.dataset.meetPlace);
+        })
+        .on('click', '[data-jump]', function () {
+            if (current() && visible()) void jumpToCheckpoint(Number(this.dataset.jump));
+        })
         .on('click', '[data-use]', function () {
             const name = s.items[Number(this.dataset.use)];
             void act(this, st => E.consumeItem(st, name, me));
@@ -2068,6 +2168,7 @@ function openStateSheet(tab = 'hero', targetName) {
             closeEgSheets();
             clearNarratorBlock();
             renderHud();
+            hideTrackerLines();
             globalThis.ElephantStage && document.body.classList.remove('eg-active');
         });
     openEgSheet('eg-state');
@@ -2377,7 +2478,7 @@ function heroHtml(s) {
         </section>
         ${statusPanel(s)}
         ${Object.entries(hints).map(([k, t]) => `<p class="eg2-hint" data-for="${k}" hidden>${t}</p>`).join('')}
-        <details class="eg-compact" ${s.unspent > 0 ? 'open' : ''}><summary>Навыки <small>${s.unspent > 0 ? 'Очки · ' + s.unspent : 'до ' + E.SKILL_MAX}</small></summary>
+        <details class="eg-compact" ${s.unspent > 0 ? 'open' : ''}><summary>Навыки <small>${s.unspent > 0 ? 'Очки · ' + s.unspent : 'Максимум ' + E.SKILL_MAX}</small></summary>
         <div class="eg2-sec">${skills}</div></details>
         <details class="eg-compact"><summary>Перки <small>${picks ? 'Доступно · ' + picks : 'Изучено · ' + owned.length}</small></summary>
         ${perksHtml}</details>
@@ -2463,13 +2564,29 @@ function itemsHtml(s) {
     return `<h4 class="eg-h">Сумка <small>${s.items.length || ''}</small></h4>${inv}${shopHtml}`;
 }
 
+// A promised meeting can be the only concrete objective in a freeform
+// scene. Surface the nearest public commitment without creating a quest.
+function nextMeetingHtml(s) {
+    const row = calendar(s)[0];
+    if (!row || row.minutes >= 1440) return '';
+    const where = row.place;
+    const mapped = where && placeKey(where) !== placeKey(s.location) && canOpenMap(s)
+        && hasVisited(meta()?.initial,ctx().chat,where);
+    const when = (row.at.slice(0,10) === s.time.slice(0,10) ? 'Сегодня' : 'Завтра') + ' в ' + row.at.slice(11,16);
+    const text = `${glyph('alarm')}<span><time>${when}${where ? ' · ' + escapeHtml(where) : ''}</time><b>${escapeHtml(row.quote)}</b></span>`;
+    return mapped ? `<button class="eg-promise" data-meet-place="${escapeHtml(where)}">${text}${glyph('map')}</button>`
+        : `<div class="eg-promise">${text}</div>`;
+}
+
 function goalsHtml(s) {
+    const meeting = nextMeetingHtml(s);
     const active = s.goals.filter(g => g.status === 'active');
     const closed = s.goals.filter(g => g.status !== 'active').slice(-5).reverse();
     const clocks = s.clocks;
     const offers = (s.offers || []).filter(o => o.status === 'offered');
     const reward = (o) => `${o.reward_money ? `<span class="eg2-pill eg2-pill-gold">${o.reward_money} ${escapeHtml(s.currency)}</span>` : ''}<span class="eg2-pill">+${o.reward_xp} опыта</span>${o.reward_ru ? `<span class="eg2-pill">${escapeHtml(o.reward_ru)}</span>` : ''}`;
     return `
+        ${meeting}
         ${offers.length ? `<h4 class="eg-h">Предложения</h4>${offers.map(o => `
             <div class="eg2-sec eg2-offer">
                 <b>${escapeHtml(o.title)}</b>
@@ -2482,16 +2599,47 @@ function goalsHtml(s) {
         ${active.length ? `<div class="eg2-sec eg2-sec-list">${active.map(g => { const o = g.offer && (s.offers || []).find(x => x.id === g.offer); return `<div class="eg2-goal"><i>◆</i><div><b>${escapeHtml(g.title)}</b>${o ? `<div class="eg2-pills">${reward(o)}</div>` : '<small class="eg-muted">своя цель · +4 опыта</small>'}</div></div>`; }).join('')}</div>` : ''}
         ${clocks.length ? '<h4 class="eg-h">Угрозы и прогресс</h4>' : ''}
         ${clocks.length ? `<div class="eg2-sec eg2-sec-list">${clocks.map(c => `<div class="eg-clock-row">${clockProgress(c)}<div><b>${escapeHtml(c.name)}</b><small>${c.kind === 'threat' ? 'угроза: когда заполнится — случится' : 'прогресс: когда заполнится — достигнуто'} · ${c.filled} из ${c.size}</small></div></div>`).join('')}</div>` : ''}
-        ${!active.length && !offers.length && !clocks.length && !s.threads?.length ? '<p class="eg-muted">Сейчас нет активных целей. Новые появятся по ходу истории.</p>' : ''}
+        ${!meeting && !active.length && !offers.length && !clocks.length && !s.threads?.length ? `<div class="eg2-empty">${glyph('goals')}<b>Свободное время</b><small>Здесь появятся договорённости, дела и сроки.</small></div>` : ''}
         ${closed.length ? `<details class="eg-compact"><summary>Завершено · ${closed.length}</summary><div class="eg2-sec eg2-sec-list">${closed.map(g => `<div class="eg2-goal eg-goal-${g.status}"><i>${g.status === 'done' ? '✔' : '✖'}</i><div><b>${escapeHtml(g.title)}</b></div></div>`).join('')}</div></details>` : ''}`;
+}
+
+async function jumpToCheckpoint(index) {
+    const chat = ctx().chat;
+    if (!Number.isInteger(index) || index < Math.max(0,chat.length - 100) || !checkpointAt(chat,index,meta()?.initial)) return;
+    if (isGenerating()) return toastEnc('Можно вернуться к эпизоду после ответа.', 'info');
+    const current = branchGuard(index);
+    const first = getFirstDisplayedMessageId();
+    closeEgSheets();
+    try {
+        if (Number.isFinite(first) && first > index) await showMoreMessages(first - index);
+        // Wait for voice separation and reflow after loading earlier messages.
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        if (!current()) return;
+        const container = document.getElementById('chat');
+        const target = container?.querySelector(`.mes[mesid="${index}"]`);
+        if (!target) return toastEnc('Этот эпизод сейчас скрыт.', 'info');
+        const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+        container.scrollTo({ top, behavior:accentsEnabled() ? 'smooth' : 'instant' });
+        if (accentsEnabled()) target.querySelector('.eg-checkpoint')?.animate([
+            { opacity:1 }, { opacity:.65 }, { opacity:1 },
+        ], { delay:350, duration:620 });
+    } catch (error) {
+        log('jump failed',error);
+        if (current()) toastEnc('Не удалось показать эпизод.', 'info');
+    }
 }
 
 let journalTab = 'events';
 function journalHtml(s) {
     const when = (iso) => { try { return E.timeRu(iso); } catch { return ''; } };
-    const seg = `<div class="eg-seg eg2-jseg">${[['events', 'События'], ['money', 'Деньги'], ['rolls', 'Броски']].map(([k, ru]) => `<button class="eg-seg-btn ${journalTab === k ? 'eg-on' : ''}" data-jtab="${k}">${ru}</button>`).join('')}</div>`;
+    const stops = recentCheckpoints(ctx().chat,meta()?.initial,s);
+    const tabs = [['events','События'], ['money','Деньги'], ['rolls','Броски']];
+    if (stops.length) tabs.splice(1,0,['path','Путь']);
+    else if (journalTab === 'path') journalTab = 'events';
+    const seg = `<div class="eg-seg eg2-jseg">${tabs.map(([k, ru]) => `<button class="eg-seg-btn ${journalTab === k ? 'eg-on' : ''}" data-jtab="${k}">${ru}</button>`).join('')}</div>`;
     let body = '';
-    if (journalTab === 'money') {
+    if (journalTab === 'path') body = pathHtml(stops,when,escapeHtml);
+    else if (journalTab === 'money') {
         const L = (s.ledger || []).slice().reverse();
         const inc = L.filter(x => x.amount > 0).reduce((a, x) => a + x.amount, 0);
         const out = L.filter(x => x.amount < 0).reduce((a, x) => a - x.amount, 0);
@@ -2518,7 +2666,7 @@ function journalHtml(s) {
         }).join('')}</div>`
             : '<div class="eg2-empty"><i>📖</i><b>Журнал пуст</b><small>Здесь копится всё, что игра посчитала: опыт, отношения, вещи, раны, цели — с причинами.</small></div>';
     }
-    return debugHtml() + seg + body;
+    return seg + body + debugHtml();
 }
 
 // ------------------------------------------------------------------ UI: setup
@@ -2726,10 +2874,16 @@ function openSetup(editing = false) {
 
 // ------------------------------------------------------------------ tracker line
 
-function hideTrackerLines() {
-    const on = isActive() && S().hideTracker;
-    document.querySelectorAll('#chat .mes').forEach((element) => {
-        renderRollReceipt(element);
+function hideTrackerLines(index, animate = false) {
+    const active = isActive();
+    const on = active && S().hideTracker;
+    const chat = ctx().chat;
+    const initial = meta()?.initial;
+    const selector = Number.isInteger(index) ? `#chat .mes[mesid="${index}"]` : '#chat .mes';
+    document.querySelectorAll(selector).forEach((element) => {
+        renderRollReceipt(element,chat,active);
+        const point = active && checkpointAt(chat, Number(element.getAttribute('mesid')), initial);
+        paintCheckpoint(element,point,animate);
         const first = element.querySelector('.mes_text')?.firstElementChild;
         if (!first) return;
         const isTracker = /^\s*\[\s*🕐/u.test(first.textContent || '');
@@ -2781,19 +2935,26 @@ async function autoStart() {
     const c = ctx();
     if (!S().autoStart || !c.chatMetadata || c.chatMetadata[MODULE] || startingChats.has(c.chatMetadata)) return;
     if (c.characterId == null && !c.groupId) return;
-    const real = (c.chat ?? []).filter(m => !m.is_system);
-    if (!real.length || real.length > 3) return;
+    let count = 0;
+    for (const msg of c.chat ?? []) if (!msg.is_system && ++count > 3) return;
+    if (!count) return;
     startingChats.add(c.chatMetadata);
     const chatId = c.getCurrentChatId?.();
+    const start = c.chat.findLast(m => !m.is_system);
+    const opening = start?.mes;
+    const initialIndex = c.chat.indexOf(start);
     try {
         const g = await guessStart();
         const now = ctx();
         if (now.getCurrentChatId?.() !== chatId || now.chat !== c.chat || now.chatMetadata !== c.chatMetadata || now.chatMetadata[MODULE] || !S().autoStart) return;
+        if (c.chat[initialIndex] !== start || start?.mes !== opening) return;
         const initial = E.newState(g ? { time: g.time, era: g.era, location: g.location, currency: g.currency || undefined, money: g.money } : {});
         if (g) E.setEcon(initial, g.meal, g.day);
         initial.unspent = 3;
         now.chatMetadata[MODULE] = { active: true, initial, started: Date.now(), auto: true };
-        if (now.chat.length) writeSnapshot(now.chat.length - 1, { state: initial });
+        // The player can already be writing while the helper guesses the era.
+        // Never attach that delayed starting state to a different message.
+        writeSnapshot(initialIndex, { state: initial });
         await now.saveMetadata();
         if (ctx().chatMetadata !== c.chatMetadata || ctx().getCurrentChatId?.() !== chatId) return;
         await now.saveChat();
@@ -2802,12 +2963,44 @@ async function autoStart() {
     } catch (e) { log('auto start failed', e); } finally { startingChats.delete(c.chatMetadata); }
 }
 
-function refresh() {
+function refresh(changed) {
     autoStart();
-    renderHud();
-    renderEnc(isActive() ? currentState() : null);
-    hideTrackerLines();
-    if (!isActive()) clearNarratorBlock();
+    const state = isActive() ? currentState() : null;
+    renderHud(state);
+    renderEnc(state);
+    if (!changed) hideTrackerLines();
+    else {
+        const chat = ctx().chat;
+        // A divider depends on two consecutive snapshots. An edit can
+        // invalidate the next arrival, but never changes every older stop.
+        const affected = new Set(changed);
+        for (const index of changed) {
+            for (let next = index + 1; next < chat.length; next++) {
+                if (!chat[next]?.extra?.elephant_game?.state) continue;
+                affected.add(next);
+                break;
+            }
+        }
+        for (const index of affected) hideTrackerLines(index);
+    }
+    if (!state) clearNarratorBlock();
+}
+
+// SillyTavern sends EDITED and UPDATED for the same edit. Coalesce before
+// cloning the world or touching the DOM. A deletion can renumber all rows.
+const updateQueue = new Set();
+let refreshTimer;
+let wholeChat = false;
+function scheduleRefresh(id) {
+    if (id == null || !Number.isInteger(Number(id)) || Number(id) < 0) wholeChat = true;
+    else updateQueue.add(Number(id));
+    refreshTimer ??= setTimeout(() => {
+        refreshTimer = undefined;
+        const changed = wholeChat || updateQueue.size > 12 ? null : new Set(updateQueue);
+        wholeChat = false;
+        updateQueue.clear();
+        refresh(changed);
+    }, 32);
 }
 
 function patchBack() {
@@ -2829,31 +3022,34 @@ export async function init() {
     const c = ctx();
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
-    ev.on(et.CHAT_CHANGED, () => { document.querySelector('dialog.eg-play')?.close(); enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open, #eg-card.eg-open, #eg-setup.eg-open').length) closeEgSheets(); pendingRound = null; encFocus = false; setTimeout(refresh, 50); });
+    ev.on(et.CHAT_CHANGED, () => { document.querySelector('dialog.eg-play')?.close(); enableTrace(ctx().chat,false); $('#eg-state [data-diagnostics]').remove(); clearSign(); if ($('#eg-state.eg-open, #eg-card.eg-open, #eg-setup.eg-open').length) closeEgSheets(); pendingRound = null; encFocus = false; scheduleRefresh(); });
     for (const e of [et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED]) {
-        if (e) ev.on(e, () => { clearNotice(); setHudBusy(false); });
+        if (e) ev.on(e, () => { clearNotice(); clearWork(); });
     }
     ev.on(et.CHAT_COMPLETION_PROMPT_READY, protectStoryPrompt);
     ev.on(et.GENERATE_AFTER_COMBINE_PROMPTS, protectStoryPrompt);
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {
         if (type === 'impersonate' || type === 'extension' || !isActive()) return;
-        const message = ctx().chat[Number(id)];
-        if (!message) return;
-        let ready;
-        const pending = new Promise(resolve => { ready = resolve; });
-        pendingReports.set(message, pending);
-        void onReply(Number(id), ready).catch(error => log('tracker update failed', error)).finally(() => {
-            ready();
-            if (pendingReports.get(message) === pending) pendingReports.delete(message);
-        });
+        const chat = ctx().chat;
+        const index = Number(id);
+        const job = pendingReports.begin(chat,index,lastUserIndex(chat,index));
+        if (!job) return;
+        void onReply(index,job.finish,false,job.current)
+            .catch(error => log('tracker update failed', error)).finally(job.clear);
     });
-    for (const e of [et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.MESSAGE_UPDATED]) if (e) ev.on(e, () => setTimeout(refresh, 30));
-    for (const e of [et.CHARACTER_MESSAGE_RENDERED, et.USER_MESSAGE_RENDERED, et.MORE_MESSAGES_LOADED]) if (e) ev.on(e, () => setTimeout(hideTrackerLines, 0));
+    if (et.MESSAGE_DELETED) ev.on(et.MESSAGE_DELETED, () => scheduleRefresh());
+    for (const e of [et.MESSAGE_SWIPED, et.MESSAGE_EDITED, et.MESSAGE_UPDATED]) {
+        if (e) ev.on(e,id => scheduleRefresh(id));
+    }
+    for (const e of [et.CHARACTER_MESSAGE_RENDERED, et.USER_MESSAGE_RENDERED, et.MORE_MESSAGES_LOADED]) if (e) ev.on(e, id => {
+        const index = e === et.MORE_MESSAGES_LOADED || !Number.isInteger(Number(id)) ? undefined : Number(id);
+        setTimeout(() => hideTrackerLines(index),0);
+    });
     registerCommands();
     ensureSheets();
     addHubTile();
     setTimeout(() => { addHubTile(); patchBack(); }, 1500);
-    globalThis.ElephantGame = { isActive, suggestAutomatically, markSuggestion, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, playMenu, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
+    globalThis.ElephantGame = { isActive, pendingReport:message => pendingReports.get(message), suggestAutomatically, markSuggestion, canOpenMap, ownsScene: isActive, currentState, openSetup, openStateSheet, openAbilities, openCard, playMenu, openPrompts: openPromptsSheet, prompts: P, startEncounter: startEncounterFlow, engine: E, encounter: X };
     refresh();
     log('game mode ready');
 }

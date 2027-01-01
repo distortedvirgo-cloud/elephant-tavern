@@ -1,5 +1,8 @@
+import { glyph } from './glyphs.js';
+import { daylight } from './transition.js';
+import { planAction } from './appointments.js';
 import { bypass } from './flow.js';
-import { relevantMemory, approaches, calendar, games, recall, resolveTask, sharedDebts } from './interaction.js';
+import { relevantMemory, approaches, calendar, recall, resolveTask, sharedDebts } from './interaction.js';
 
 function element(parent, tag, content, action) {
     const node = document.createElement(tag);
@@ -52,6 +55,7 @@ function sheet(title, current) {
     }
     const reset = (caption = title, parent) => {
         main.replaceChildren();
+        head.querySelector('.eg-scene-watch')?.remove();
         modal.scrollTop = 0;
         heading.textContent = caption;
         modal.setAttribute('aria-label', caption);
@@ -64,14 +68,14 @@ function sheet(title, current) {
 
 export { sheet as sceneSheet };
 
-function mini(ui, task, save, back) {
+function mini(ui, task, save, back, read) {
     const { main, modal, reset, button, draft } = ui;
     const { steps, kind, title } = task;
     modal.dataset.kind = kind;
     modal.style.setProperty('--play-accent', task.accent);
     reset(title, back);
-    const restart = () => mini(ui, task, save, back);
-    element(main, 'p', task.quote);
+    const restart = () => mini(ui, task, save, back, read);
+    element(main, 'p', read(task.quote));
     if (['terminal','ritual','mix'].includes(kind)) {
         const order = [];
         const sequence = element(main, 'div', '');
@@ -174,7 +178,7 @@ function mini(ui, task, save, back) {
         steps.forEach((part,i) => {
             const choice = button(part, () => {
                 reset(part, restart);
-                if (task.excerpts?.[i]) element(main,'p',task.excerpts[i]).className = 'eg-play-clue';
+                if (task.excerpts?.[i]) element(main,'p',read(task.excerpts[i])).className = 'eg-play-clue';
                 button(kind === 'chat' ? 'Прочитать' : 'Изучить', () => draft('*' + verb + ' — ' + part + '.*'));
                 if (kind === 'chat') button('Ответить', () => draft('*Отвечаю в переписке «' + part + '».* '));
                 else button('Проверить, нет ли следов', () => draft('*Ищу следы — ' + part + '.*'));
@@ -184,10 +188,32 @@ function mini(ui, task, save, back) {
     }
 }
 
+// The clock is decorative: the time and place remain selectable text.
+function sceneHeading(modal, state) {
+    if (!daylight(state.time)) return;
+    const dial = document.createElement('span');
+    dial.className = 'eg-scene-watch';
+    dial.dataset.light = daylight(state.time);
+    dial.setAttribute('aria-hidden','true');
+    const [hour,minute] = state.time.slice(11,16).split(':').map(Number);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) return;
+    dial.innerHTML = `<svg viewBox="0 0 48 48" fill="none" stroke="currentColor">
+        <circle cx="24" cy="24" r="20" stroke-opacity=".33"/>
+        <circle cx="24" cy="24" r="17" pathLength="120" stroke-width="2.5" stroke-dasharray="1 9" stroke-dashoffset=".5"/>
+        <path stroke-linecap="round" stroke-width="2.5" transform="rotate(${(hour%12)*30 + minute*.5} 24 24)" d="M24 24V15"/>
+        <path stroke-linecap="round" stroke-width="1.5" transform="rotate(${minute*6} 24 24)" d="M24 26V11"/>
+        <circle cx="24" cy="24" r="2" fill="currentColor"/></svg>`;
+    const heading = modal.querySelector('header strong');
+    heading.before(dial);
+    const line = element(heading, 'time', [state.time.slice(11,16),state.location].filter(Boolean).join(' · '));
+    line.dateTime = state.time;
+}
+
 export function openPlay(state, callbacks, person) {
     const ui = sheet('В сцене', callbacks.current);
     const { main, reset, button, draft, modal } = ui;
     const play = state.play || {};
+    const read = (quote,source = play.source) => callbacks.quote ? callbacks.quote(quote,source) : quote;
     const act = action => draft(/^[«"*]/.test(action) ? action : '*' + action + '*');
     const people = Object.values(state.npcs).filter(n => n.present);
     const dates = calendar(state);
@@ -234,9 +260,10 @@ export function openPlay(state, callbacks, person) {
 
     function object(item, parent) {
         reset(item.name, parent);
-        const fact = play.props?.find(p => p.name === item.name)?.quote;
+        const fact = play.props?.find(p => p.name === item.name);
         const clue = play.tell?.toLowerCase().includes(item.quote.toLowerCase()) ? play.tell : '';
-        if (clue || fact && fact !== item.quote) element(main, 'p', clue || fact);
+        if (clue) element(main, 'p', read(clue));
+        else if (fact && fact.quote !== item.quote) element(main, 'p', read(fact.quote,fact.source));
         for (const line of item.actions) button(line, () => act(line));
         if (!item.actions.some(a => /осмотр|осматр/iu.test(a))) button('Осмотреть', () => act('Осматриваю «' + item.name + '»'));
         button('Своё действие', () => draft('«' + item.name + '» — '));
@@ -250,18 +277,27 @@ export function openPlay(state, callbacks, person) {
             if (callbacks.waiting) { element(main,'p',row.quote); continue; }
             button(row.quote, detail('Планы', events, () => {
                 element(main, 'p', row.quote);
-                if (row.place) button('В путь · ' + row.place, () => act('Проверяю, успею ли добраться до места «' + row.place + '», и ищу дорогу.'));
+                const option = planAction(state,row);
+                if (option?.destination) {
+                    const place = option.destination;
+                    if (callbacks.map && callbacks.visited?.(place)) {
+                        button('Маршрут · ' + place, () => { modal.close(); callbacks.map(place); });
+                    } else button('Узнать дорогу · ' + place, () => act('Проверяю, как добраться до места «' + place + '».'));
+                }
+                if (option?.until) button('Дождаться ' + option.until, () => draft(option.draft,null,true));
                 button('Уточнить планы', () => act('Хочу уточнить, всё ли в силе — «' + row.quote + '».'));
             }));
         }
         for (const row of (play.news || []).slice().reverse()) {
-            if (callbacks.waiting) element(main,'p',row.quote);
-            else button(row.quote, () => act('Пытаюсь узнать подробности — «' + row.quote + '»'));
+            const shown = read(row.quote,row.source);
+            if (callbacks.waiting) element(main,'p',shown);
+            else button(shown, () => act('Пытаюсь узнать подробности — «' + shown + '»'));
         }
     }
 
     function home() {
         reset();
+        sceneHeading(modal,state);
         delete modal.dataset.kind;
         modal.style.removeProperty('--play-accent');
         const choices = [];
@@ -272,42 +308,56 @@ export function openPlay(state, callbacks, person) {
         if (!state.enc && !callbacks.waiting) {
             if (play.window) {
                 quiet('До следующего хода');
-                element(main, 'p', play.window.quote);
+                element(main, 'p', read(play.window.quote));
                 for (const line of play.window.actions) add(line, () => act(line));
             }
-            if (play.task) add(play.task.title, parent => mini(ui, play.task, callbacks.save, parent), 'task');
+            if (play.task) add(play.task.title, parent => mini(ui, play.task, callbacks.save, parent, read), 'task');
             const highlighted = callbacks.objects.find(item => play.tell?.toLowerCase().includes(item.quote.toLowerCase()));
             if (highlighted) add('Осмотреть · ' + highlighted.name, parent => object(highlighted,parent));
             else if (play.tell) add('Присмотреться', detail('Деталь', home, () => {
-                element(main,'p',play.tell);
-                button('Проверить', () => act('Присматриваюсь к детали — «' + play.tell + '»'));
+                element(main,'p',read(play.tell));
+                button('Проверить', () => act('Присматриваюсь к детали — «' + read(play.tell) + '»'));
             }));
             for (const n of people) for (const [label,line] of approaches(n,play)) {
                 if (!n.court?.pause && callbacks.topics) add(label, () => draft(line));
             }
             for (const item of callbacks.objects) if (item !== highlighted) add(item.name, parent => object(item,parent));
         }
+        if (!callbacks.waiting && dates[0]?.minutes <= 30) {
+            const event = dates[0];
+            const action = planAction(state,event);
+            if (action?.until) add('Дождаться ' + action.until + ' · ' + event.quote,
+                () => draft(action.draft,null,true), 'meeting');
+            else if (action?.destination && callbacks.map && callbacks.visited?.(action.destination))
+                add(event.at.slice(11,16) + ' · Маршрут в «' + action.destination + '»',
+                    () => { modal.close(); callbacks.map(action.destination); },'meeting');
+        }
         function show(c,parent) {
             const b = button(c.label, () => c.fn(parent));
             if (c.type) b.dataset.choice = c.type;
+            if (c.type === 'meeting') b.insertAdjacentHTML('afterbegin',glyph('alarm'));
         }
         choices.slice(0,3).forEach(c => show(c,home));
         function more() {
             reset('Остальные действия', home);
             choices.slice(3).forEach(c => show(c,more));
             if (recent.length) quiet('Недавно замечено');
-            for (const prop of recent.slice().reverse()) button(prop.quote, () => act('Проверяю, на месте ли ещё «' + prop.name + '»'));
+            for (const prop of recent.slice().reverse()) button(read(prop.quote,prop.source), () => act('Проверяю, на месте ли ещё «' + prop.name + '»'));
         }
         function cast() {
             reset('Собеседники', home);
             for (const n of people) button(n.name, () => talk(n, cast));
         }
         const links = element(main, 'nav', '');
-        const link = (label, fn) => links.append(button(label,fn));
-        if (choices.length > 3 || recent.length) link('Ещё действия', more);
-        if (people.length === 1) link(people[0].name, () => talk(people[0],home));
-        else if (people.length) link('Собеседники', cast);
-        if (callbacks.suggest && !callbacks.waiting) link('Варианты ответа', async () => {
+        const link = (icon, label, fn) => {
+            const b = button(label,fn);
+            b.insertAdjacentHTML('afterbegin',glyph(icon));
+            links.append(b);
+        };
+        if (choices.length > 3 || recent.length) link('more','Ещё действия', more);
+        if (people.length === 1) link('people',people[0].name, () => talk(people[0],home));
+        else if (people.length) link('people','Собеседники', cast);
+        if (callbacks.suggest && !callbacks.waiting) link('line','Варианты ответа', async () => {
             reset('Варианты ответа',home);
             const loading = quiet('Подбираем реплики…');
             const lines = await callbacks.suggest();
@@ -321,9 +371,9 @@ export function openPlay(state, callbacks, person) {
             });
             if (!lines.length) element(main,'p','Нет готовых вариантов. Можно написать свою реплику.');
         });
-        if (dates.length || play.news?.length) link('Планы и новости',events);
-        if (callbacks.map && !callbacks.waiting) link('Карта', () => { modal.close(); callbacks.map(); });
-        if (state.abilities?.length && !state.enc && !callbacks.waiting) link('Умения', () => { modal.close(); callbacks.magic(); });
+        if (dates.length || play.news?.length) link('alarm','Планы и новости',events);
+        if (callbacks.map && !callbacks.waiting) link('map','Карта', () => { modal.close(); callbacks.map(); });
+        if (state.abilities?.length && !state.enc && !callbacks.waiting) link('abilities','Умения', () => { modal.close(); callbacks.magic(); });
         if (!links.childElementCount) links.remove();
         if (!main.childElementCount) element(main, 'p', 'Сейчас можно продолжить разговор или описать своё действие.');
     }

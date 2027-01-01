@@ -74,7 +74,7 @@ export function updateNpcPlan(npc, change, time, reply = '') {
 
 // A large time skip may cross both deadlines. A blocked first step delays
 // its successor too. Never simulate further steps without fresh evidence.
-export function advanceNpcPlans(state) {
+export function advanceNpcPlans(state, heldThisTurn) {
     const now = stamp(state.time);
     if (!Number.isFinite(now)) return;
     for (const npc of Object.values(state.npcs)) {
@@ -85,7 +85,9 @@ export function advanceNpcPlans(state) {
                 plan.blocked = true;
                 break;
             }
-            const at = plan.blocked ? state.time : plan.dueAt;
+            // Tick happens before this loop. If the restriction just expired,
+            // a follow-up cannot have begun while its actor was immobilised.
+            const at = plan.blocked || heldThisTurn?.has(npc) ? state.time : plan.dueAt;
             plan.completedAt = at;
             if (plan.notice && plan.noticePlace) {
                 const earlier = (npc.planNotices || []).filter(entry => placeKey(entry.place) !== placeKey(plan.noticePlace));

@@ -1,5 +1,7 @@
+import { hashText } from '../memory/translate.js';
+import { sourcedExcerpt } from '../memory/excerpt.js';
 import { nextPuzzle, puzzleAllowed } from './flow.js';
-import { secretRedactor } from './story-memory.js';
+import { publicText } from './story-memory.js';
 import { placeKey } from './place-history.js';
 
 // Only visible evidence can become a clickable clue. Never expose a private NPC plan.
@@ -18,11 +20,36 @@ export const games = {
     bargain:'◇ Переговоры', room:'▦ Комната', chat:'✉ Переписка', cards:'♠ Карты',
 };
 
-export function scenePlay(s, report, reply, objects = [], adaptive = true) {
+// Translate only the excerpt shown to the reader. Actions, story memory,
+// quote matching and puzzle checks stay on the original evidence.
+export function quoteReader(state,chat) {
+    const safe = publicText(state);
+    return (quote,source) => {
+        if (!safe(quote)) return 'Скрытая деталь';
+        const translated = sourcedExcerpt(chat,source,quote);
+        return safe(translated) ? translated : quote;
+    };
+}
+
+export function trimPlaySources(state,chat) {
+    const play = state.play;
+    if (!play) return;
+    const valid = row => {
+        if (!row?.source) return true;
+        if (!Array.isArray(row.source)) return false;
+        const [index,hash,swipe] = row.source;
+        const msg = chat[index];
+        return msg && !msg.is_system && !msg.is_user && (msg.swipe_id ?? 0) === swipe && hashText(msg.mes) === hash;
+    };
+    if (!valid(play)) { delete state.play; return; }
+    if (Array.isArray(play.props)) play.props = play.props.filter(valid);
+    if (Array.isArray(play.news)) play.news = play.news.filter(valid);
+}
+
+export function scenePlay(s, report, reply, objects = [], adaptive = true, source) {
     const old = s.play || {};
     const raw = report?.play || {};
-    const redact = secretRedactor(s);
-    const safe = value => !redact || redact(value) === value;
+    const safe = publicText(s);
     const evidence = value => {
         const quote = text(value, 200);
         return quote.length >= 4 && safe(quote) && reply.includes(quote) ? quote : '';
@@ -30,12 +57,13 @@ export function scenePlay(s, report, reply, objects = [], adaptive = true) {
     const recent = old.scene === s.scene && placeKey(old.place) === placeKey(s.location);
     const play = s.play = { scene:s.scene, place:s.location, props:recent ? (old.props || []).filter(p => safe(p.quote) && s.turn - p.turn <= 5) : [],
         news:(old.news || []).filter(row => row.until >= s.turn && safe(row.quote)), turn:s.turn };
+    if (source) play.source = source;
     for (const row of list(raw.news, 3)) {
         const quote = evidence(row?.quote);
         const place = text(row?.place, 60);
         if (!quote) continue;
         const id = place && placeKey(quote).includes(placeKey(place)) ? place : '';
-        play.news = [...play.news.filter(item => item.quote !== quote), { quote, place:id, until:s.turn + 6 }].slice(-6);
+        play.news = [...play.news.filter(item => item.quote !== quote), { quote, place:id, until:s.turn + 6, source }].slice(-6);
     }
     play.pacing = nextPuzzle(old, s.turn, adaptive);
     if (s.enc) return;
@@ -63,7 +91,7 @@ export function scenePlay(s, report, reply, objects = [], adaptive = true) {
         if (change.removed === true) {
             removed.add(name);
             play.props = play.props.filter(p => p !== item);
-        } else if (item) Object.assign(item, { quote, turn:s.turn });
+        } else if (item) Object.assign(item, { quote, turn:s.turn, source });
     }
     for (const item of objects) {
         const name = key(item.name);
@@ -72,7 +100,9 @@ export function scenePlay(s, report, reply, objects = [], adaptive = true) {
             && key(p.quote).includes(key(item.quote)));
         if (fact?.removed === true || !safe(item.name) || !safe(item.quote) || !safe(item.excerpt)) continue;
         const prior = play.props.find(p => key(p.name) === name);
-        play.props = [...play.props.filter(p => p !== prior), { name:item.name, quote:fact?.quote || item.excerpt || prior?.quote || item.quote, turn:s.turn }].slice(-8);
+        const quote = fact?.quote || item.excerpt || prior?.quote || item.quote;
+        const receipt = quote === prior?.quote && !reply.includes(quote) ? prior.source : source;
+        play.props = [...play.props.filter(p => p !== prior), { name:item.name, quote, turn:s.turn, source:receipt }].slice(-8);
     }
     const w = raw.window;
     const actions = [...new Set(list(w?.actions, 3).map(a => text(a)).filter(a => a && safe(a)))];
@@ -207,15 +237,15 @@ export function bondLimit(n, opts) {
 // Only commitments already made known to the player can appear as reminders.
 // Recompute them from the branch snapshot. No notifications based on hidden plans.
 export function calendar(state) {
-    const redact = secretRedactor(state);
+    const safe = publicText(state);
     const rows = [];
-    for (const n of Object.values(state.npcs)) {
+    for (const n of Object.values(state.npcs || {})) {
         const p = n.plan;
         if (!p?.known || !p.dueAt || p.completedAt || p.blocked) continue;
         const minutes = (Date.parse(p.dueAt + 'Z') - Date.parse(state.time + 'Z')) / 60000;
-        const quote = n.name + ' · ' + p.step;
-        if (!Number.isFinite(minutes) || minutes < 0 || (redact && redact(quote) !== quote)) continue;
-        rows.push({ quote, minutes, at:p.dueAt, place:p.destination && (!redact || redact(p.destination) === p.destination) ? p.destination : '' });
+        const quote = [n.name, p.step].filter(Boolean).join(' · ');
+        if (!Number.isFinite(minutes) || minutes < 0 || !safe(quote)) continue;
+        rows.push({ quote, minutes, at:p.dueAt, place:p.destination && safe(p.destination) ? p.destination : '' });
     }
     return rows.sort((a,b) => a.minutes - b.minutes).slice(0, 6);
 }

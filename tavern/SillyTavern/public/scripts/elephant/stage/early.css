@@ -425,6 +425,11 @@ body.et-shell .mes:not([is_user="true"]) .mes_text q {
     transition: color 1.2s ease;
 }
 
+body.et-shell .mes[is_user="true"] .mes_text p > em { color:#e0d9eb; }
+body.et-shell .mes[is_user="true"] .mes_text q {
+    color: #ffe1cc;
+}
+
 /* …unless the line carries its speaker's own colour (one colour per voice). */
 body.et-shell .mes .mes_text font[color] q,
 body.et-shell .mes .mes_text font[color] em,

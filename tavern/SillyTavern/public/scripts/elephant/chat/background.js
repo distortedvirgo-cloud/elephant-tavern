@@ -1,3 +1,15 @@
+import { hashText } from '../memory/translate.js';
+
+// An edit or swipe can precede Memory's asynchronous repaint. Never use an
+// old translation with a different source or a deliberately hidden one.
+export function displayedMessage(message) {
+    const raw = message?.mes ?? '';
+    const { display_text:shown, em_tr:translation } = message?.extra || {};
+    if (typeof shown !== 'string' || !shown.trim()) return raw;
+    if (translation && (translation.hidden || translation.src !== hashText(raw))) return raw;
+    return shown;
+}
+
 // A delayed response belongs to these exact messages, even across edits and swipes.
 export function watchMessages(context, messages, { atEnd = false } = {}) {
     const c = context();

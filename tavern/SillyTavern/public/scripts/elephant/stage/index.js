@@ -11,9 +11,11 @@
  * Only SillyTavern.getContext() and a couple of stable utils are used.
  */
 import { cleanDirection, directionPrompt, numberedLines, readReport } from '../voices/direction.js';
-import { MODULE, ctx, toast, log, listProfiles, helperProfileId, hasHelper, callHelper, loadHelperModels, memoryState, currentCharacter, haptic, inApp, whenRevealed } from './helper.js';
+import { MODULE, ctx, toast, log, listProfiles, hasHelper, callHelper, loadHelperModels, memoryState, currentCharacter, haptic, inApp, whenRevealed } from './helper.js';
 import { Effects, AMBIENT_PRESETS } from './effects.js';
-import { MOODS, MOOD_IDS, heuristicScene, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
+import { MOODS, MOOD_IDS, heuristicScene, sceneEvents, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
+import { currentImage, messageKey, paintEnvironment, recalledScene, rememberScene, showBackdrop } from './environment.js';
+import { visibleText } from './visible.js';
 import * as SND from './sound.js';
 import { mountUpdates } from './updates.js';
 import { bindReplay, mountSamples, stopDepth } from '../voices/depth.js';
@@ -187,7 +189,37 @@ function buildShell() {
     $('#et-scrim').on('click', closeSheets);
     enableSheetSwipe();
     // Track SillyTavern's panels: the menu button turns into a close button while one is open.
-    new MutationObserver(syncDrawerState).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    new MutationObserver(records => {
+        if (records.some(record => record.target.classList.contains('drawer-content'))) syncDrawerState();
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    fitHeader(header[0]);
+    header.find('.et-ava').on('error', function () {
+        $(this).hide().parent().addClass('et-monogram');
+    }).on('load', function () {
+        $(this).show().parent().removeClass('et-monogram');
+    });
+}
+
+// Android text zoom can enlarge even pixel-sized text. Measure the contents
+// instead of squeezing the name to zero when status icons wrap onto a new row.
+function fitHeader(header) {
+    if (typeof ResizeObserver !== 'function') return;
+    const text = header.querySelector('.et-who-text');
+    const name = header.querySelector('.et-name');
+    const observer = new ResizeObserver(entries => {
+        for (const { target, contentRect } of entries) {
+            if (target === name) {
+                header.classList.toggle('et-large-type', contentRect.height > 24);
+                continue;
+            }
+            const height = Math.ceil(contentRect.height) + 10;
+            const size = height > 56 ? height + 'px' : '';
+            const style = document.body.style;
+            if (size !== style.getPropertyValue('--et-header-h')) style.setProperty('--et-header-h', size);
+        }
+    });
+    observer.observe(text);
+    observer.observe(name);
 }
 
 const SECTIONS = [
@@ -563,8 +595,13 @@ function updateHeader() {
     $h.find('.et-name').text(ch?.name || 'Elephant Tavern');
     const $ava = $h.find('.et-ava');
     // Re-setting the same src makes some WebViews reload the image and blink.
-    if (ch?.avatarUrl) { if ($ava.attr('src') !== ch.avatarUrl) $ava.attr('src', ch.avatarUrl); $ava.show(); }
-    else $ava.removeAttr('src').hide();
+    const initial = ch?.name?.match(/[\p{L}\p{N}]/u)?.[0] ?? '✦';
+    $ava.parent().attr('data-initial', initial.toUpperCase());
+    if (ch?.avatarUrl) {
+        if ($ava.attr('src') !== ch.avatarUrl) $ava.attr('src', ch.avatarUrl);
+    } else {
+        $ava.removeAttr('src').hide().parent().addClass('et-monogram');
+    }
     $h.toggleClass('et-no-char', !ch);
     $h.find('.et-scene').text(ch ? describeScene(scene) : '');
     $h.find('.et-hb-cam').toggleClass('et-busy', Boolean(imageBusy)).attr('aria-label', imageBusy ? 'Отменить генерацию картинки' : 'Картинка сцены').toggle(Boolean(ch));
@@ -572,7 +609,7 @@ function updateHeader() {
 
 function renderSceneSheet() {
     const moodId = S().lockMood || scene.mood;
-    const m = MOODS[moodId] || MOODS.calm;
+    const m = Object.hasOwn(MOODS, moodId) ? MOODS[moodId] : MOODS.calm;
     $('#et-sheet-scene .et-scene-big').html(`<span>${m.icon}</span> ${m.label}`);
     const meta = [describeScene(scene) || 'место не определено', scene.source === 'llm' ? 'прочитано моделью' : 'по ключевым словам'];
     $('#et-sheet-scene .et-scene-meta').text(meta.join(' · '));
@@ -604,15 +641,16 @@ function setVars(m) {
 }
 
 let lastMood = null;
+const motionAllowed = () => effects.enabled && !effects.motion?.matches && !document.hidden;
 
-function applyScene(next, { events = true } = {}) {
+function applyScene(next, { events = true, restoring = false } = {}) {
     // A character with powers may have set this moment's scene itself (see elephant/power).
     const override = globalThis.ElephantCore?.sceneOverride;
-    if (typeof override === 'function') next = override(next) || next;
+    if (!restoring && typeof override === 'function') next = override(next) || next;
     scene = next;
     const s = S();
-    const moodId = s.lockMood || scene.mood;
-    const m = MOODS[moodId] || MOODS.calm;
+    const moodId = [s.lockMood, scene.mood].find(id => Object.hasOwn(MOODS, id)) || 'calm';
+    const m = MOODS[moodId];
     setVars(m);
     if (scene.tint && /^#[0-9a-f]{3,8}$/i.test(scene.tint)) {
         document.documentElement.style.setProperty('--et-accent', scene.tint);
@@ -621,16 +659,19 @@ function applyScene(next, { events = true } = {}) {
     document.body.dataset.etMood = moodId;
     document.body.dataset.etTime = scene.time;
     document.body.dataset.etWeather = scene.weather;
-    document.body.dataset.etLight = s.effects && s.intensity > 0 ? (scene.indoor ? 'inside' : 'outside') : 'off';
+    const enabled = s.effects && s.intensity > 0;
+    effects.setEnabled(enabled);
+    document.body.dataset.etLight = enabled ? (scene.indoor ? 'inside' : 'outside') : 'off';
     document.body.style.setProperty('--et-light-level', String(Math.min(1, s.intensity)));
+    paintEnvironment(document.getElementById('et-backdrop'), scene, enabled, !restoring && motionAllowed());
     try { globalThis.ElephantApp?.setBarColor(m.bgA); } catch { /* */ }
 
-    if (s.effects) {
+    if (enabled) {
         const layers = scene.particles ? (scene.particles === 'none' ? [] : [scene.particles]) : ambientFor({ ...scene, mood: moodId });
         effects.setAmbient(layers, s.intensity * (0.6 + (scene.intensity ?? 0.5) * 0.6));
     }
     if (moodId !== lastMood) {
-        if (lastMood && s.haptics && m.haptic) haptic(m.haptic);
+        if (!restoring && !document.hidden && lastMood && s.haptics && m.haptic) haptic(m.haptic);
         lastMood = moodId;
     }
     SND.setScene({ ...scene, mood: moodId });
@@ -638,7 +679,10 @@ function applyScene(next, { events = true } = {}) {
     updateHeader();
 }
 
-function flash(color, ms = 260) {
+let lastImpact = -Infinity;
+function flash(color, ms = 420) {
+    if (!motionAllowed() || performance.now() - lastImpact < 650) return;
+    lastImpact = performance.now();
     const el = document.querySelector('#et-backdrop .et-bd-flash');
     if (!el) return;
     el.style.background = color;
@@ -649,7 +693,7 @@ function flash(color, ms = 260) {
 }
 
 function shake(strength = 'normal') {
-    if (!S().shake) return;
+    if (!motionAllowed() || !S().shake) return;
     const el = document.getElementById('sheld');
     if (!el) return;
     el.classList.remove('et-shake', 'et-shake-hard');
@@ -659,6 +703,7 @@ function shake(strength = 'normal') {
 
 /** A blade's arc across the screen. */
 function slash() {
+    if (!motionAllowed()) return;
     let el = document.getElementById('et-slash');
     if (!el) { el = document.createElement('div'); el.id = 'et-slash'; document.body.appendChild(el); }
     el.style.setProperty('--et-slash-rot', `${Math.random() < 0.5 ? -24 : 24}deg`);
@@ -667,36 +712,36 @@ function slash() {
 
 function playEvents(list, mesId = null) {
     const s = S();
-    if (!s.effects || !list.length) return;
+    if (!s.effects || !list.length || document.hidden) return;
     const played = mesId !== null ? (playedEvents.get(mesId) ?? new Set()) : new Set();
     for (const ev of list) {
         if (played.has(ev)) continue;
         played.add(ev);
         SND.play(ev);
-        if (document.querySelector('.et-cue')) continue;
+        if (!motionAllowed() || document.querySelector('.et-cue')) continue;
         switch (ev) {
             case 'hit': shake(); flash('rgba(255,40,40,.28)'); effects.burst('sparks'); if (s.haptics) haptic('hit'); break;
             case 'blood': effects.burst('blood'); flash('rgba(140,0,0,.25)', 400); break;
-            case 'explosion': shake('hard'); flash('rgba(255,240,210,.7)', 500); effects.burst('sparks'); if (s.haptics) haptic('rumble'); break;
-            case 'lightning': flash('rgba(220,230,255,.75)', 180); setTimeout(() => flash('rgba(220,230,255,.5)', 140), 260); if (s.haptics) haptic('rumble'); break;
+            case 'explosion': shake('hard'); flash('rgba(255,194,139,.45)', 700); effects.burst('sparks'); if (s.haptics) haptic('rumble'); break;
+            case 'lightning': flash('rgba(185,201,255,.51)', 670); if (s.haptics) haptic('rumble'); break;
             case 'kiss': effects.burst('hearts'); if (s.haptics) haptic('heartbeat'); break;
             case 'magic': effects.burst('magic'); flash('rgba(170,130,255,.22)', 500); break;
             case 'fire': effects.burst('fire'); flash('rgba(255,120,30,.3)', 600); if (s.haptics) haptic('rumble'); break;
             case 'ice': effects.burst('ice'); flash('rgba(190,235,255,.35)', 500); break;
             case 'water': effects.burst('water'); flash('rgba(90,170,255,.2)', 500); break;
             case 'smoke': effects.burst('smoke'); break;
-            case 'heal': effects.burst('heal'); flash('rgba(120,255,160,.18)', 700); break;
-            case 'poison': effects.burst('poison'); flash('rgba(120,200,40,.2)', 700); break;
-            case 'shatter': effects.burst('shatter'); shake(); flash('rgba(255,255,255,.3)', 160); if (s.haptics) haptic('hit'); break;
-            case 'gunshot': flash('rgba(255,245,210,.85)', 120); shake('hard'); effects.burst('sparks'); if (s.haptics) haptic('hit'); break;
+            case 'heal': effects.burst('heal'); flash('rgba(255,214,164,.18)', 700); break;
+            case 'poison': effects.burst('poison'); flash('rgba(192,104,235,.2)', 700); break;
+            case 'shatter': effects.burst('shatter'); shake(); flash('rgba(220,235,255,.3)', 410); if (s.haptics) haptic('hit'); break;
+            case 'gunshot': flash('rgba(255,201,151,.47)', 450); shake('hard'); effects.burst('sparks'); if (s.haptics) haptic('hit'); break;
             case 'slash': slash(); if (s.haptics) haptic('tick'); break;
-            case 'quake': shake('hard'); setTimeout(() => shake('hard'), 620); setTimeout(() => shake(), 1240); if (s.haptics) haptic('rumble'); break;
+            case 'quake': shake('hard'); if (s.haptics) haptic('rumble'); break;
             case 'coins': effects.burst('coins'); if (s.haptics) haptic('tick'); break;
             case 'confetti': effects.burst('confetti'); if (s.haptics) haptic('tick'); break;
             case 'dark': effects.burst('dark'); flash('rgba(40,0,70,.45)', 700); break;
             case 'holy': effects.burst('holy'); flash('rgba(255,245,200,.4)', 800); break;
             case 'stars': effects.burst('stars'); flash('rgba(255,225,120,.2)', 500); break;
-            case 'flashbang': flash('rgba(255,255,255,.98)', 1600); if (s.haptics) haptic('rumble'); break;
+            case 'flashbang': flash('rgba(255,225,199,.53)', 1600); if (s.haptics) haptic('rumble'); break;
             case 'heartbeat':
                 document.body.classList.remove('et-pulse'); void document.body.offsetWidth; document.body.classList.add('et-pulse');
                 if (s.haptics) haptic('heartbeat');
@@ -704,30 +749,15 @@ function playEvents(list, mesId = null) {
             default:
         }
     }
-    if (mesId !== null) playedEvents.set(mesId, played);
+    if (mesId !== null) {
+        playedEvents.set(mesId, played);
+        if (playedEvents.size > 12) playedEvents.delete(playedEvents.keys().next().value);
+    }
 }
 
-function setBackdrop(url) {
+function setBackdrop(url, reset = false) {
     const s = S();
-    const bd = document.getElementById('et-backdrop');
-    if (!bd) return;
-    const a = bd.querySelector('.et-bd-a');
-    const b = bd.querySelector('.et-bd-b');
-    const front = a.classList.contains('et-show') ? a : b;
-    const back = front === a ? b : a;
-    if (!url || !s.backdrop) {
-        a.classList.remove('et-show'); b.classList.remove('et-show');
-        bd.classList.remove('et-has-img');
-        return;
-    }
-    if (front.classList.contains('et-show') && front.getAttribute('src') === url) return; // already shown
-    back.onload = () => {
-        back.classList.add('et-show');
-        front.classList.remove('et-show');
-        bd.classList.add('et-has-img');
-    };
-    back.src = url;
-    document.documentElement.style.setProperty('--et-bd-dim', String(s.backdropDim));
+    showBackdrop(document.getElementById('et-backdrop'), s.backdrop ? url : '', s.backdropDim, reset);
 }
 
 // ------------------------------------------------------------------ scene reading
@@ -756,37 +786,32 @@ async function readScene(mesId, { force = false } = {}) {
     if (!msg || msg.is_user) return;
     const data = chatData();
     const valid = sceneTarget(mesId);
-    const before = scene;
-    const quick = heuristicScene(msg.mes, before);
     const s = S();
-    // When a model reads the scene (helper or Elephant Game), don't flash the keyword guess first:
-    // the colours would switch twice in a few seconds.
-    const smarter = Boolean(globalThis.ElephantGame?.ownsScene?.()) || (s.sceneLLM && hasHelper(s));
-    if (!smarter || globalThis.ElephantGame?.ownsScene?.()) {
-        await whenRevealed();
-        if (!valid()) return;
-        if (!smarter) applyScene(quick, { events: false });
-        playEvents(quick.events, mesId);
-    }
-
-    let changed = false;
-    // Elephant Game reads the scene in its own per-turn report and hands it over (externalScene).
+    // In game mode the existing turn report owns the scene. The quick path
+    // needs just event cues, not a second mood/weather classification or save.
     if (globalThis.ElephantGame?.ownsScene?.()) {
-        if (data) { data.scene = scene; c.saveMetadataDebounced?.(); }
+        if (!s.effects || document.hidden) return;
+        await whenRevealed();
+        if (valid()) playEvents(sceneEvents(msg.mes), mesId);
         return;
     }
+    const before = scene;
+    const quick = heuristicScene(msg.mes, before);
+    let snapshot = quick;
+    let changed = false;
     if (s.sceneLLM && hasHelper(s)) {
         const seq = ++sceneSeq;
         try {
             const original = msg.mes;
             const swipe = msg.swipe_id;
             const instructions = directionPrompt(s);
+            const excerpt = s.separateVoices !== false ? numberedLines(String(original), 4000) : visibleText(original);
             const out = await callHelper(s, 'You are a precise scene classifier. Output only JSON.',
-                scenePrompt({ message: s.separateVoices !== false ? numberedLines(String(msg.mes).slice(0, 4000), 4000) : String(msg.mes).slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true, task: 'Оформление сцены' });
-            const parsed = readReport(out, parseSceneJson);
+                scenePrompt({ message: excerpt.slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true, task: 'Оформление сцены' });
+            const parsed = readReport(out, text => parseSceneJson(text, before));
             await whenRevealed();
             if (!valid() || seq !== sceneSeq) return;
-            if (parsed && seq === sceneSeq) {
+            if (parsed) {
                 const direction = instructions && cleanDirection(parsed.direction, original);
                 if (direction) {
                     msg.extra ??= {};
@@ -796,21 +821,26 @@ async function readScene(mesId, { force = false } = {}) {
                     globalThis.ElephantCore?.voices?.refresh?.(mesId, true);
                     c.saveChat().catch(e => log('scene save failed', e));
                 }
+                snapshot = parsed;
                 changed = parsed.changed || parsed.location !== before.location;
                 applyScene(parsed, { events: false });
                 playEvents([...new Set([...(quick.events || []), ...(parsed.events || [])])], mesId);
-            } else if (seq === sceneSeq) {
-                playEvents(quick.events, mesId);
             }
         } catch (e) {
             if (e.message !== 'no-helper') log('scene read failed', e);
         }
-    } else {
+        if (seq !== sceneSeq) return;
+    }
+    if (snapshot === quick) {
+        await whenRevealed();
+        if (!valid()) return;
         changed = quick.mood !== before.mood;
+        applyScene(quick, { events: false });
+        playEvents(quick.events, mesId);
     }
     if (!valid()) return;
     if (data) {
-        data.scene = scene;
+        rememberScene(data, c.chat, mesId, snapshot);
         c.saveMetadataDebounced?.();
     }
     if (!force) maybeAutoImage(mesId, changed || scene.mood !== before.mood);
@@ -829,25 +859,28 @@ async function externalScene(raw, mesId) {
     playEvents(parsed.events, mesId);
     const data = chatData();
     if (data) {
-        data.scene = scene;
+        rememberScene(data, ctx().chat, mesId, parsed);
         ctx().saveMetadataDebounced?.();
     }
     maybeAutoImage(mesId, changed || scene.mood !== before.mood);
 }
 
 function onStreamToken(text) {
-    if (!S().effects || typeof text !== 'string') return;
-    // Behind the translation veil the reader sees nothing yet: no effects mid-stream.
-    if (document.body.classList.contains('em-tr-veil')) return;
+    if (typeof text !== 'string' || document.hidden) return;
     const now = Date.now();
-    if (now - lastStreamCheck < 900) return;
+    // Avoid reading all settings and scanning every mood on every token.
+    if (now - lastStreamCheck < 900 || document.body.classList.contains('em-tr-veil')) return;
     lastStreamCheck = now;
-    const fresh = text.slice(streamCursor);
-    streamCursor = text.length;
-    if (fresh.length < 12) return;
-    const quick = heuristicScene(fresh, scene);
+    if (!S().effects) return;
+    const visible = visibleText(text);
+    if (visible.length < streamCursor) streamCursor = 0;
+    if (visible.length - streamCursor < 12) return;
+    // Keep a little overlap when a phrase straddles two streaming chunks.
+    const start = visible.lastIndexOf('\n', Math.max(0, streamCursor - 36)) + 1;
+    const events = sceneEvents(visible.slice(start));
+    streamCursor = visible.length;
     const mesId = (ctx().chat?.length ?? 1) - 1;
-    if (quick.events.length) playEvents(quick.events, mesId);
+    if (events.length) playEvents(events, mesId);
 }
 
 // ------------------------------------------------------------------ images
@@ -862,7 +895,7 @@ function maybeAutoImage(mesId, sceneChanged) {
     if (!im.enabled || !im.model || im.auto === 'off' || imageBusy) return;
     const data = chatData();
     if (!data) return;
-    const since = mesId - (data.lastImageAt ?? -1);
+    const since = mesId - (data.lastImageAt > mesId ? -1 : data.lastImageAt ?? -1);
     const every = Math.max(2, Number(im.every) || 8);
     const minGap = Math.max(2, Math.floor(every / 2));
     const due = im.auto === 'every' ? since >= every
@@ -930,7 +963,10 @@ async function generateFor(mesId, mode, { auto = false } = {}) {
         if (data) {
             data.lastImageAt = mesId;
             data.imageCount = (data.imageCount ?? 0) + 1;
-            if (url && mode !== 'portrait' && (!auto || mesId === lastCharMessageId())) data.sceneImage = url;
+            if (url && mode !== 'portrait' && (!auto || mesId === lastCharMessageId())) {
+                data.sceneImage = url;
+                data.imageSource = messageKey(ctx().chat, mesId);
+            }
             ctx().saveMetadataDebounced?.();
         }
         if (url && mode !== 'portrait' && (!auto || mesId === lastCharMessageId())) setBackdrop(url);
@@ -1130,7 +1166,7 @@ async function fillModels($root, force) {
         $m.val(current);
         $m.data('loaded', true);
     } catch (e) {
-        $m.empty().append(`<option value="${current}">${current || '—'}</option>`);
+        $m.empty().append($('<option>').val(current || '').text(current || '—'));
         $root.find('#et_models_err').text(e.message).show();
     }
 }
@@ -1160,8 +1196,8 @@ async function fillHelperModels($root, force) {
         if (current && !list.some(x => x.id === current)) $m.append($('<option>').val(current).text(current));
         $m.val(current || '');
         $m.data('loaded', true);
-    } catch (e) {
-        $m.empty().append(`<option value="${current || ''}">${current || '— список недоступен —'}</option>`);
+    } catch {
+        $m.empty().append($('<option>').val(current || '').text(current || '— список недоступен —'));
     }
 }
 
@@ -1177,18 +1213,37 @@ function onSettingChanged(key) {
         globalThis.ElephantCore?.voices?.refresh?.();
     }
     if (key === 'effects' || key === 'intensity') {
-        effects.setEnabled(s.effects);
-        if (!s.effects) document.body.dataset.etLight = 'off';
-        if (s.effects) { effects.layers = []; applyScene(scene, { events: false }); }
+        if (!s.effects || !s.intensity) clearImpact();
+        applyScene(scene, { events: false });
     }
     if (['sound', 'soundVol', 'soundAmbient'].includes(key)) { SND.configure({ on: s.sound, vol: s.soundVol, amb: s.soundAmbient }); if (key === 'soundVol' || key === 'sound') { SND.unlock(); SND.play('hit'); } }
     if (key === 'shell') toast().info('Перезагрузите страницу, чтобы применить');
     if (key === 'keepAwake') globalThis.ElephantApp?.keepScreenOn(s.keepAwake);
-    if (key === 'backdrop' || key === 'backdropDim') setBackdrop(s.backdrop ? chatData()?.sceneImage : '');
+    if (key === 'backdrop' || key === 'backdropDim') setBackdrop(currentImage(chatData(), ctx().chat));
     if (key === 'helperProfile' || key === 'helperModel') $('#et_profile_warn').toggle(!hasHelper(s));
 }
 
 // ------------------------------------------------------------------ chat lifecycle
+
+function clearImpact() {
+    document.body.classList.remove('et-pulse');
+    document.getElementById('sheld')?.classList.remove('et-shake', 'et-shake-hard');
+    document.querySelector('#et-backdrop .et-bd-flash')?.classList.remove('et-go');
+    document.getElementById('et-slash')?.classList.remove('et-go');
+}
+
+function restoreScene(chatChanged = false) {
+    streamCursor = lastStreamCheck = 0;
+    clearImpact();
+    effects.clear();
+    const c = ctx();
+    const data = chatData();
+    const chat = c.chat || [];
+    const id = lastCharMessageId();
+    const initial = recalledScene(data, chat, id, c.chatMetadata?.elephant_game);
+    applyScene(initial, { events: false, restoring: true });
+    setBackdrop(currentImage(data, chat), chatChanged);
+}
 
 function onChatChanged() {
     reading?.wake();
@@ -1200,16 +1255,8 @@ function onChatChanged() {
     const $nav = $('#rightNavHolder .drawer-content.openDrawer');
     if ($nav.length && shellOn) $('#rightNavHolder .drawer-toggle').first().trigger('click');
     document.body.classList.toggle('et-group-chat', Boolean(ctx().groupId));
-    const data = chatData();
-    const stored = data?.scene;
-    let initial = stored ? { ...stored, events: [] } : null;
-    if (!initial) {
-        const id = lastCharMessageId();
-        initial = { ...heuristicScene(id >= 0 ? ctx().chat[id].mes : ''), events: [] };
-    }
-    applyScene(initial, { events: false });
-    setBackdrop(data?.sceneImage || '');
-    updateHeader();
+    document.body.classList.remove('et-generating');
+    restoreScene(true);
     // Pre-compute the character's visual reference while the user reads.
     const s = S();
     if (s.images.enabled && s.images.auto !== 'off' && hasHelper(s)) visualDna(s).catch(() => {});
@@ -1237,7 +1284,7 @@ function registerCommands() {
     add('stage-portrait', 'Elephant Stage: портрет персонажа.', async () => { await generateFor(lastCharMessageId(), 'portrait'); return ''; });
     add('stage-mood', `Elephant Stage: закрепить настроение (${MOOD_IDS.join(', ')}) или "auto".`, async (_a, value) => {
         const v = String(value || '').trim();
-        S().lockMood = MOODS[v] ? v : '';
+        S().lockMood = Object.hasOwn(MOODS, v) ? v : '';
         save();
         applyScene(scene, { events: false });
         return S().lockMood || 'auto';
@@ -1254,6 +1301,7 @@ export async function init() {
     S();
     const c = ctx();
     shellOn = shouldShell();
+    document.documentElement.classList.add('et-stage-ready');
     document.body.classList.add('et-stage');
     if (shellOn) {
         document.body.classList.add('et-shell');
@@ -1296,8 +1344,23 @@ export async function init() {
         const valid = sceneTarget(Number(id));
         setTimeout(() => { if (valid()) readScene(Number(id)); }, 50);
     });
-    ev.on(et.MESSAGE_SWIPED, (id) => { streamCursor = 0; playedEvents.delete(Number(id)); });
-    ev.on(et.GENERATION_STARTED, () => { streamCursor = 0; document.body.classList.add('et-generating'); });
+    for (const e of [et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED]) if (e) {
+        ev.on(e, id => {
+            playedEvents.delete(Number(id));
+            if (e === et.MESSAGE_DELETED) playedEvents.clear();
+            restoreScene();
+        });
+    }
+    const settle = event => {
+        const hidden = document.hidden || event.type === 'freeze';
+        document.body.classList.toggle('et-stage-paused', hidden);
+        if (!hidden && !effects.motion?.matches) return;
+        clearImpact();
+        paintEnvironment(document.getElementById('et-backdrop'), scene, effects.enabled, false);
+    };
+    for (const type of ['visibilitychange','freeze','resume']) document.addEventListener(type, settle);
+    effects.onMotionChange(settle);
+    ev.on(et.GENERATION_STARTED, () => { streamCursor = lastStreamCheck = 0; document.body.classList.add('et-generating'); });
     for (const e of [et.GENERATION_ENDED, et.GENERATION_STOPPED]) if (e) ev.on(e, () => document.body.classList.remove('et-generating'));
     if (et.STREAM_TOKEN_RECEIVED) ev.on(et.STREAM_TOKEN_RECEIVED, onStreamToken);
     for (const e of [et.CHARACTER_PAGE_LOADED, et.CHARACTER_EDITED, et.SETTINGS_UPDATED]) if (e) ev.on(e, () => updateHeader());

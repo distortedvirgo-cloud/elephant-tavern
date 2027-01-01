@@ -5,6 +5,17 @@ const hours = new Map([
     ['ночи', 22], ['night', 22], ['полуночи', 0], ['midnight', 0],
 ]);
 
+function clockMinutes(raw, allowBareHour) {
+    const m = raw.match(/^([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?:\s*([ap])\.?m)?$/iu);
+    if (!m || (!allowBareHour && !m[2] && !m[3])) return;
+    let hour = Number(m[1]);
+    if (m[3]) {
+        if (hour < 1 || hour > 12) return;
+        hour = hour % 12 + (m[3].toLowerCase() === 'p' ? 12 : 0);
+    }
+    return hour * 60 + Number(m[2] || 0);
+}
+
 export function waitIntent(text, time) {
     const input = String(text || '').trim().toLowerCase().replace(/^\*|\*$/gu, '').trim().replace(/[.!…]+$/u,'').trim();
     const match = input.match(/^(?:(?:я )?(?:жду|подожду|дожидаюсь|перемотай|перематываю|пропускаю время|сплю|отдыхаю|ложусь спать)|(?:i )?(?:wait|skip|rest|sleep))(?: (?:до|until|till|to|на|for))? (.+)$/u);
@@ -22,12 +33,10 @@ export function waitIntent(text, time) {
         else if (n === 'час' || n === 'an hour') minutes = 60;
     }
     if (minutes == null) {
-        const clock = arg.match(/^([01]?\d|2[0-3])(?:[:.]([0-5]\d))?$/u);
-        if (clock && !clock[2] && !until) return null;
-        if (!clock && !hours.has(arg)) return null;
+        const target = hours.has(arg) ? hours.get(arg) * 60 : clockMinutes(arg, until);
+        if (target === undefined) return null;
         const current = /T([01]\d|2[0-3]):([0-5]\d)/.exec(time);
         if (!current) return null;
-        const target = clock ? Number(clock[1])*60 + Number(clock[2] || 0) : hours.get(arg)*60;
         minutes = (target - Number(current[1])*60 - Number(current[2]) + 1440) % 1440;
     }
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return null;
@@ -43,6 +52,13 @@ const signs = [
     [0, /в полночь|к полуночи|at midnight/iu],
 ];
 
+// Apply the same evidence filter to waiting and recovery. Keep the rest of
+// the turn when only a question or a future possibility needs excluding.
+export function factualProse(prose) {
+    return prose.split(/(?<=[.!?…])\s+|\n+/u).filter(line =>
+        !/[?？]|(?:^|[^\p{L}])(?:если(?: бы)?|якобы|будто|собираешься|собираетесь|хочешь|хотите|представь|возможно|наверное|if|suppose|imagine|might|would|could|plan to)(?!\p{L})/iu.test(line)).join(' ');
+}
+
 // Fill in a missing clock only for a completed transition with visible evidence.
 // Explicit timestamps and earlier interruptions always take priority.
 export function completedWait(text, time, prose, report) {
@@ -51,10 +67,11 @@ export function completedWait(text, time, prose, report) {
         || /не (?:наступ|дожд)|не успе|прерва|едва |внезапно|неожиданно|раньше срок|interrupted|before you|sudden/iu.test(prose)) return 0;
     const stamp = Date.parse(time + 'Z') + intent.minutes * 60000;
     if (!Number.isFinite(stamp)) return 0;
-    const clock = new Date(stamp).toISOString().slice(11,16);
-    const clocks = prose.matchAll(/(?:часы (?:показыва(?:ют|ли) )?|на часах |стрелки |было |clock |it was )[—–-]?\s*(\d{1,2}:\d{2})/giu);
-    for (const m of clocks) if (m[1].padStart(5,'0') === clock) return intent.minutes;
-    const hour = Number(clock.slice(0,2));
+    const date = new Date(stamp);
+    const hour = date.getUTCHours();
+    const target = hour * 60 + date.getUTCMinutes();
+    const clocks = prose.matchAll(/(?:часы (?:показыва(?:ют|ли) )?|на часах |стрелки |было |clock (?:reads? |shows? )?|it (?:was|is) )[—–-]?\s*(\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m)?)(?![\d\p{L}:])/giu);
+    for (const m of clocks) if (clockMinutes(m[1],false) === target) return intent.minutes;
     if (hours.has(intent.arg) && signs.some(([h,re]) => h === hour && re.test(prose))) return intent.minutes;
     return 0;
 }
@@ -66,11 +83,29 @@ export function daylight(iso) {
 }
 
 const weatherTypes = new Set(['clear','rain','storm','snow','fog','ash','wind','blizzard','sandstorm']);
+
+// Keep the world's outdoor weather through interior scenes and uninformative
+// tracker footers. A blizzard or a sandstorm is more specific than "storm".
+export function trackerWeather(text) {
+    text = String(text || '').replace(/\bno (?:rain|snow|fog)\b|без (?:дождя|снега|тумана)/giu,'');
+    if (/sandstorm|dust storm|песчан\p{L}* бур|пыльн\p{L}* бур/iu.test(text)) return 'sandstorm';
+    if (/blizzard|snowstorm|snow storm|метел|вьюг|пург/iu.test(text)) return 'blizzard';
+    if (/storm|thunder|гроз|шторм/iu.test(text)) return 'storm';
+    if (/rain|drizzle|дожд|ливн|ливень|морос/iu.test(text)) return 'rain';
+    if (/snow|снег/iu.test(text)) return 'snow';
+    if (/fog|mist|туман/iu.test(text)) return 'fog';
+    if (/ashfall|falling ash|пепел|пеплопад/iu.test(text)) return 'ash';
+    if (/windy|strong wind|ветрен|сильный ветер/iu.test(text)) return 'wind';
+    if (/clear|sunny|ясн|солнечн|безоблачн/iu.test(text)) return 'clear';
+}
+
 // Never roll random weather over a card, an interior or a reported scene.
 export function weatherAt(previous, tracker, report, prose) {
     for (const weather of [tracker?.weather, report?.weather]) if (weatherTypes.has(weather)) return weather;
+    prose = String(prose || '').replace(/^\s*[—–]\s.*$/gmu, '');
     if (report?.indoor || /(?:если|может|обещают|прогноз|forecast|might|could|would) /iu.test(prose)) return previous;
-    if (/(?:дождь|ливень|снег|гроза) (?:законч|прекрат|переста|стих|кончил)|небо (?:прояснилось|очистилось)|(?:rain|snow) (?:has )?stopped/iu.test(prose)) return 'clear';
+    if (/(?:дождь|ливень|снег|гроза|метель|ветер|туман|буря) (?:законч|прекрат|переста|стих|кончил|рассеял)|небо (?:прояснилось|очистилось)|(?:rain|snow|fog|storm|wind) (?:has )?(?:stopped|cleared|subsided)/iu.test(prose)) return 'clear';
+    if (/(?:разыгралась|началась|поднялась) (?:метель|пурга|вьюга|песчаная буря|пыльная буря)|(?:blizzard|sandstorm|dust storm) (?:began|struck|hit)/iu.test(prose)) return trackerWeather(prose);
     if (/разразилась гроза|thunderstorm broke/iu.test(prose)) return 'storm';
     if (/(?:начался|пош[её]л|зарядил|хлынул) (?:сильный |мелкий )?(?:дождь|ливень)|started (?:to rain|raining)/iu.test(prose)) return 'rain';
     if (/(?:начался|пош[её]л|повалил) снег|started (?:to snow|snowing)/iu.test(prose)) return 'snow';

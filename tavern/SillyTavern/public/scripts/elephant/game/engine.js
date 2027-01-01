@@ -1,7 +1,10 @@
+import { recallWords } from './recall.js';
+import { journeyContext } from './route-travel.js';
+import { resolveTravel, travelProse } from './route-arrival.js';
 import { bondLimit, court, playContext } from './interaction.js';
 import { advanceLiving, livingTracker, mergeLiving } from './living.js';
 import { closure, observePlaces } from './place-memory.js';
-import { completedWait, weatherAt } from './transition.js';
+import { completedWait, factualProse, trackerWeather, weatherAt, waitIntent } from './transition.js';
 import { cutLimit, nextBeat } from './tempo.js';
 import { dramaPrompt, updateDrama, evidenced } from './routes.js';
 import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensitivity.js';
@@ -13,7 +16,6 @@ import { mergeSensitivity, observeSensitivity, sensitivityRows } from './sensiti
  * (extractor); the engine validates, clamps and applies. The narrator receives
  * the result as ground truth.
  */
-import { MOOD_IDS } from '../stage/scene.js';
 
 import * as P from './prompts.js';
 import * as ST from './status.js';
@@ -1305,21 +1307,26 @@ export function elapsedMinutes(reply) {
     return minutes >= 10 && minutes <= 1440 ? minutes : 0;
 }
 
-// Only actual player rest earns time-based recovery. Never award it twice via stress.
-function restCredit(report, reply, minutes, playerText, busy, userName) {
-    if (busy || minutes < 1 || report?.stress > 0) return 0;
-    const fact = report?.rest;
-    const direct = /(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|выспал[аи]?сь|проснул(?:ся|ась|ись)|slept|woke up|wake up)/iu;
-    const resting = /(?:ты|вы|you)\s+(?:отдохнул[аи]?|отдыхал[аи]?|rested)/iu;
+// Bind the verb to the player. A friendly NPC sleeping beside someone on
+// watch is a common reason for the extractor to award the wrong person rest.
+function playerRest(prose, playerText, fact, userName) {
+    const sleep = /(?:^|[^\p{L}])(?:ты|вы|you)\s+(?:(?:наконец|крепко|спокойно|уже|наконец-то|finally|soundly|have|had)\s+){0,2}(?:проспал[аи]?|спал[аи]?|выспал(?:ся|ась|ись)|проснул(?:ся|ась|ись)|slept|woke up|wake up)(?!\p{L})/iu;
+    const rest = /(?:^|[^\p{L}])(?:ты|вы|you)\s+(?:(?:спокойно|немного|тихо|мирно|peacefully|quietly|have|had)\s+){0,2}(?:отдохнул[аи]?|отдыхал[аи]?|rested)(?!\p{L})/iu;
+    const denied = /(?:не (?:спал|отдыхал|отдохнул|смог уснуть|удалось уснуть|сомкнул|заснул)|так и не|без сна|бессонн|не смыкая глаз|didn['’]t|did not|never|unable to|couldn['’]t|awake all night|sleepless|притвор|pretend)/iu;
     const night = /(?:ложусь спать|засыпаю|иду спать|go to sleep|fall asleep)/iu.test(playerText)
-        && /(?:наступило утро|наутро|the next morning|утром ты|на следующее утро)/iu.test(reply);
-    const proved = typeof fact?.quote === 'string' && fact.quote.trim().length >= 8 && reply.includes(fact.quote)
-        && (/(?:^|[^\p{L}])(?:ты|вы|твой|ваш|you|your)(?!\p{L})/iu.test(fact.quote)
-            || (userName && fact.quote.toLowerCase().includes(userName.toLowerCase())));
-    const sleep = direct.test(reply) || night || (proved && fact.kind === 'sleep');
-    if (!sleep && !resting.test(reply) && !(proved && fact.kind === 'rest')) return 0;
-    const span = proved && Number.isInteger(fact.minutes) ? Math.min(minutes, Math.max(0, fact.minutes)) : minutes;
-    return span * (sleep ? 2 : 1);
+        && /(?:наступило утро|наутро|the next morning|утром ты|на следующее утро)/iu.test(prose)
+        && !denied.test(prose);
+    const quote = typeof fact?.quote === 'string' ? fact.quote.trim() : '';
+    let evidence = '';
+    if (quote.length >= 8 && quote.length <= 240 && prose.includes(quote) && !denied.test(quote)) {
+        const name = userName && String(userName).trim().replace(/[.*+?^${}()|[\]\\]/gu,'\\$&');
+        evidence = name ? quote.replace(new RegExp('(?<![\\p{L}\\p{N}])'+name+'(?![\\p{L}\\p{N}])','giu'),'ты') : quote;
+    }
+    const sleeping = night || sleep.test(prose) || sleep.test(evidence);
+    if (!sleeping && !rest.test(prose) && !rest.test(evidence)) return;
+    const credible = sleeping ? sleep.test(evidence) : rest.test(evidence);
+    const duration = credible && Number.isInteger(fact.minutes) && fact.minutes > 0 ? fact.minutes : Infinity;
+    return { rate:sleeping ? 2 : 1, duration };
 }
 
 export function advanceTime(iso, minutes) {
@@ -1347,11 +1354,14 @@ export function timeEn(iso) {
 
 /** Reads the preset's own tracker line: [ 🕐 Tuesday, March 12, 2026. 11:40 PM | 📍 Docks | 🌤 Rain ] */
 export function parseTrackerLine(text) {
-    const m = String(text || '').match(/\[\s*🕐\s*([^|\]]+)\|\s*📍\s*([^|\]]+)\|\s*🌤\s*([^\]]+)\]/u);
+    const source = String(text || '');
+    if (!source.includes('🕐')) return null;
+    // A reply may include the starting scene as well as a post-cut footer.
+    const m = [...source.matchAll(/\[\s*🕐\s*([^|\]]+)\|\s*📍\s*([^|\]]+)\|\s*🌤\s*([^\]]+)\]/gu)].at(-1);
     if (!m) return null;
     const out = { location: m[2].trim(), weatherText: m[3].trim() };
     const t = m[1].match(/([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\.?,?\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?/);
-    if (t) {
+    if (t && (!t[6] || (+t[4] >= 1 && +t[4] <= 12))) {
         const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
         const mi = months.findIndex(x => x.startsWith(t[1].toLowerCase().slice(0, 3)));
         if (mi >= 0) {
@@ -1366,9 +1376,13 @@ export function parseTrackerLine(text) {
         const month = ru && ['янв','фев','мар','апр','ма','июн','июл','авг','сен','окт','ноя','дек'].findIndex(x => ru[2].toLowerCase().startsWith(x));
         if (ru && month >= 0) out.time = ru[3] + '-' + String(month+1).padStart(2,'0') + '-' + ru[1].padStart(2,'0') + 'T' + ru[4].padStart(2,'0') + ':' + ru[5];
     }
+    if (!out.time) {
+        const iso = m[1].match(/(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/u);
+        if (iso) out.time = iso[1] + 'T' + iso[2];
+    }
     if (out.time && formatIso(parseTime(out.time)) !== out.time) delete out.time;
-    const w = out.weatherText.toLowerCase();
-    out.weather = /storm|thunder|гроз/.test(w) ? 'storm' : /rain|drizzle|дожд|ливн/.test(w) ? 'rain' : /snow|снег/.test(w) ? 'snow' : /fog|mist|туман/.test(w) ? 'fog' : 'clear';
+    const weather = trackerWeather(out.weatherText);
+    if (weather) out.weather = weather;
     return out;
 }
 
@@ -1378,7 +1392,7 @@ export function parseTrackerLine(text) {
  * Applies the extractor's report of what happened in the narrator's reply.
  * Everything is clamped: the model reports, the engine decides how much it counts.
  */
-export function applyReport(state, report, { elapsed = 0, autoPace = false, contested = false, trackerLine = null, colors = null, userName = '', playerText = '', reply = '', source, advanceStatuses = true, random = Math.random } = {}) {
+export function applyReport(state, report, { elapsed = 0, autoPace = false, contested = false, trackerLine = null, colors = null, userName = '', playerText = '', clockText = playerText, reply = '', source, journey, advanceStatuses = true, random = Math.random } = {}) {
     const s = ensureState(clone(state));
     const notes = [];
     const events = [];
@@ -1388,6 +1402,7 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     if (!report || !s.eroge) delete s.exposure;
     sweepClocks(s);
     const previousConditions = new Map();
+    const heldThisTurn = new Set(Object.values(s.npcs).filter(ST.cannotLeave));
     const participants = s.enc?.participants ?? [];
     const holders = [s, ...participants, ...Object.values(s.npcs).filter(npc => !participants.some(p => resolveNpc(s, p.name) === npc))];
     for (const holder of holders) previousConditions.set(holder, new Set(ST.listOf(holder).map(condition => condition.id)));
@@ -1426,24 +1441,38 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     const jump = tracked && formatIso(parseTime(tracked)) === tracked ? (parseTime(tracked) - parseTime(s.time)) / 60000 : 0;
     const estimate = Number(report?.minutes ?? 5);
     const inferred = Number.isFinite(estimate) && estimate >= 0 && estimate <= 1440 ? Math.round(estimate) : 5;
-    const prose = String(reply || '').replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu,'');
-    const stated = prose.match(/(?:^|[.!?]\s+)(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|отдыхал[аи]?|slept|rested)\s+(?:for\s+)?(\d{1,3})\s*(час|минут|hour|minute)/iu);
+    const prose = travelProse(reply);
+    const restProse = factualProse(prose);
+    const stated = restProse.match(/(?:^|[.!?]\s+)(?:ты|вы|you)\s+(?:проспал[аи]?|спал[аи]?|отдыхал[аи]?|slept|rested)\s+(?:for\s+)?(\d{1,3})\s*(час|минут|hour|minute)/iu);
     const explicit = stated ? Number(stated[1]) * (/час|hour/iu.test(stated[2]) ? 60 : 1) : 0;
     const wait = autoPace && !requested && !explicit && !(jump > 0 && jump <= 1440)
-        ? completedWait(playerText, s.time, prose, report) : 0;
-    const reported = requested || (explicit && explicit <= 1440 ? explicit : jump > 0 && jump <= 1440 ? jump : wait || inferred);
+        ? completedWait(clockText, s.time, restProse, report) : 0;
     // An earlier event explicitly shown in the scene wins over a stale end marker.
-    const interruption = report?.interruption;
-    const stopped = autoPace && typeof interruption === 'string' && interruption.trim().length >= 8 && interruption.length <= 180
-        && prose.includes(interruption) && Number.isInteger(report.minutes) && report.minutes >= 0;
-    const duration = stopped ? Math.min(reported, report.minutes) : reported;
-    const completedRest = restCredit(report, prose, duration, playerText, state.enc || contested, userName) > 0;
-    const limit = autoPace || requested ? cutLimit(state, playerText, contested, { completedRest }) : 1440;
-    const minutes = Math.min(duration, limit || 5);
-    const cut = minutes >= 10 && (requested || minutes >= 60 || report?.scene_changed) ? minutes : 0;
-    if (autoPace || requested) s.tempo = nextBeat(state, { ...report, minutes }, cut);
+    const interruption = typeof report?.interruption === 'string' ? report.interruption.replace(/^\[\d{1,2}\]\s*/u,'').trim() : '';
+    const interrupted = interruption.length >= 8 && interruption.length <= 180
+        && prose.includes(interruption);
+    const travel = resolveTravel(state, { journey, report, trackerLine, reply, playerText:clockText, userName, interrupted });
+    const changed = travel.moved || (report?.scene_changed && !journey);
+    const validMinutes = report?.minutes != null && Number.isFinite(estimate) && estimate >= 0 && estimate <= 1440;
+    const fallback = travel.moved && !(validMinutes && inferred) ? travel.estimate || (validMinutes ? 1 : 5) : inferred;
+    const reported = travel.elapsed || requested || (explicit && explicit <= 1440 ? explicit : jump > 0 && jump <= 1440 ? jump : wait || fallback);
+    // A map request can stop part-way; charge the completed portion only.
+    // In particular a stale timestamp for the destination must not win.
+    const halted = (interrupted && (autoPace || journey)) || (journey && (!travel.moved || travel.partial));
+    const duration = halted && !travel.elapsed ? Math.min(reported, fallback) : reported;
+    const recovery = !state.enc && !contested && !(report?.stress > 0) && duration > 0
+        && playerRest(restProse,clockText,report?.rest,userName);
+    const completedRest = Boolean(recovery);
+    const limit = autoPace || requested || journey ? cutLimit(state, clockText, contested, { completedRest }) : 1440;
+    // A public deadline caps an intended skip, not a journey already
+    // narrated with an explicit duration. Don't put someone at a faraway
+    // destination half an hour early just because an appointment was missed.
+    const shownArrival = travel.moved && travel.elapsed && !interrupted && !contested && !state.enc && limit > 0;
+    const minutes = shownArrival ? travel.elapsed : Math.min(duration || (journey ? 1 : 0), limit || 5);
+    const cut = minutes >= 10 && (requested || minutes >= 60 || changed || (autoPace && waitIntent(clockText,state.time))) ? minutes : 0;
+    if (autoPace || requested) s.tempo = nextBeat(state, { ...report, scene_changed:changed, minutes }, cut);
     else delete s.tempo;
-    if (report?.scene_changed || Number(minutes) >= 180) {
+    if (changed || Number(minutes) >= 180) {
         s.scene += 1;
         for (const n of Object.values(s.npcs)) { ensureNpc(n); n.sceneStage = n.stage; n.lust = Math.round(n.lust * 0.4); n.boost = null; }
     }
@@ -1451,13 +1480,14 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     // A cut is the total duration, never an increment on top of a clock or report.
     s.time = advanceTime(s.time, minutes);
     if (cut) notes.push({ kind: 'time_cut', minutes, time: s.time });
-    const credit = restCredit(report, prose, minutes, playerText, state.enc || contested, userName);
+    const credit = recovery ? Math.min(minutes,recovery.duration) * recovery.rate : 0;
     const accumulated = credit + (Number(s.restMinutes) || 0);
     const rest = credit ? Math.floor(accumulated / 60) : 0;
     s.restMinutes = credit && s.stress > rest ? accumulated % 60 : 0;
     if (rest) strain(s, -rest, notes, 'Отдых');
-    if (trackerLine?.location) s.location = trackerLine.location;
-    else if (report?.location_ru) s.location = String(report.location_ru).slice(0, 40);
+    s.location = travel.location;
+    if (travel.passage) s.passage = travel.passage;
+    else delete s.passage;
     s.weather = weatherAt(s.weather, trackerLine, report, prose);
 
     s.pending = [];
@@ -1478,11 +1508,21 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
     }
     expireQuestOffers(s);
     const finishWorld = () => {
-        advanceNpcPlans(s);
+        advanceNpcPlans(s, heldThisTurn);
         routineCrossing(s, state);
         observePlaces(s, state, report, reply, source);
         advanceLiving(s, report, { reply, userName, previousConditions, activityAt, before:state });
     };
+    // A confirmed move with no roster is different from an incomplete
+    // dialogue report. Keep relationships, but do not bring everyone in the
+    // previous room along or make them witnesses in the new location.
+    if (travel.moved && state.location && !state.enc && !Array.isArray(report?.npcs)) {
+        for (const npc of Object.values(s.npcs)) {
+            if (!npc.present) continue;
+            npc.present = false;
+            if (npc.court) delete npc.court.invite;
+        }
+    }
     if (!report) {
         syncParticipants();
         finishWorld();
@@ -1569,11 +1609,11 @@ export function applyReport(state, report, { elapsed = 0, autoPace = false, cont
         if (typeof n.speech_language === 'string' && n.speech_language.trim()) {
             npc.speechLanguage = n.speech_language.replace(/[<>\r\n]/g, ' ').trim().slice(0, 60);
         }
-        updateNpcPlan(npc, n.plan, s.time, reply);
+        if (!(heldThisTurn.has(npc) && n.plan?.op === 'advance')) updateNpcPlan(npc, n.plan, s.time, reply);
         // meetings: a new one starts when the character turns up again, or in a new scene
-        if (npc.present && (!wasHere || report?.scene_changed)) {
+        if (npc.present && (!wasHere || changed)) {
             const last = npc.meets.at(-1);
-            const place = String(report?.location_ru || s.location || '').trim().slice(0, 40);
+            const place = String(s.location || '').trim().slice(0, 40);
             if (!last || last.turn !== s.turn) { npc.meets.push({ time: s.time, turn: s.turn, place }); if (npc.meets.length > 30) npc.meets.shift(); npc.meetCount = (npc.meetCount || npc.meets.length - 1) + 1; }
         }
         // how they feel right now, in a word or two
@@ -1888,19 +1928,6 @@ export function intimacyLine(n0, state, userName = '{{user}}') {
     return parts.join('; ');
 }
 
-const RECALL_WORDS = new Set([
-    'about', 'after', 'again', 'before', 'could', 'should', 'their', 'there',
-    'these', 'those', 'through', 'would', 'where', 'which',
-    'врод', 'когд', 'кото', 'можн', 'посл', 'пото', 'пере',
-    'поче', 'прос', 'сейч', 'снов', 'тако', 'чтоб',
-]);
-
-function recallWords(text) {
-    return new Set((String(text ?? '').toLowerCase().replaceAll('ё', 'е').match(/\p{L}{4,}/gu) ?? [])
-        .map(word => /[а-я]/u.test(word) ? word.slice(0, 4) : word)
-        .filter(word => !RECALL_WORDS.has(word)));
-}
-
 function relevantMemory(npc, { playerText, narration }) {
     const deeds = (npc.deeds || []).slice().reverse().map(text => ({ text, lookup: text }));
     const diary = (npc.diary || []).slice().reverse().map(entry => ({
@@ -2120,7 +2147,7 @@ export function refereePrompt({ state, lastNarration, action, artifact, user, ch
     });
 }
 
-export function extractorPrompt({ state, userText, reply, user, char, memoryState = '' }) {
+export function extractorPrompt({ state, userText, reply, user, char, memoryState = '', journey }) {
     const plans = Object.values(state.npcs).filter(npc => npc.plan).slice(-8)
         .map(npc => `${npc.name}: ${npcPlanSummary(npc.plan)}${npc.plan.next ? ' (queued next: ' + npc.plan.next.step + ')' : ''}`);
     const memory = storyMemoryForTracker(state, user);
@@ -2153,7 +2180,7 @@ export function extractorPrompt({ state, userText, reply, user, char, memoryStat
         offers.length ? `Optional field side_quest_decision: { "id": "...", "action": "accept" or "decline", "evidence": "one exact clause from the player message" }. Only report a clear and explicit decision by the player about a listed offer. Never infer it from the narrator, silence, an unrelated refusal, uncertainty, or negotiating. Pending offers: ${JSON.stringify(offers.map(o => ({ id: o.id, title: o.title, premise: o.hook_en })))}` : '',
     ].filter(Boolean).join('\n');
     const traces = localPlanConsequences(state);
-    return [prompt, P.render('interaction_tracker'), P.render('place_tracker'), livingTracker(state, P.render('living_tracker')), P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
+    return [prompt, P.render('interaction_tracker'), P.render('place_tracker'), journey && P.render('journey_tracker', { journey:journeyContext(state,journey) }), livingTracker(state, P.render('living_tracker')), P.render('world_followup'), traces.length && P.render('world_discovery', { traces: JSON.stringify(traces) }), P.render('witness_tracker'), state.eroge && P.render('route_tracker', {
         active: JSON.stringify(Object.values(state.npcs).filter(n => n.route && n.present).slice(0, 6)
             .map(n => [n.name, n.route.id, n.route.phase, n.route.choice])),
     }), P.varsOf(P.textOf('extractor')).includes('encounter') ? '' : encounter, questRules, statusRules].filter(Boolean).join('\n\n');

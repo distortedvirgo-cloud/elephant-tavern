@@ -22,10 +22,11 @@
 
 import {
     TRANSLATE_PROMPTS, OLD_TRANSLATE_DEFAULTS, hashText, hasCyrillic, maskProtected, unmaskProtected,
-    cleanTranslation, mergeGlossary, buildContextPairs, escapeHtml,
-    keepSpeechColours,
+    cleanTranslation, mergeGlossary, buildContextPairs, stripForContext, escapeHtml,
 } from './translate.js';
-import { redactStoryForSummary } from '../game/story-memory.js';
+import { maskDisplay, restoreDisplay, isStory, oocExchange, narration, closedParagraphs } from './editing.js';
+import { publicText, redactStoryForSummary, secretRedactor } from '../game/story-memory.js';
+import { visibleText } from '../stage/visible.js';
 import { personaText, requestCompletion } from '../stage/helper.js';
 
 export const MODULE = 'elephant_memory';
@@ -191,6 +192,7 @@ export const DEFAULT_SETTINGS = {
     translateTarget: 'Russian',
     translateInternal: 'English',
     translateIncoming: true,
+    translateEdit: true,
     translateOutgoing: true,
     translateImpersonate: true,
     translateContext: 2,
@@ -235,6 +237,23 @@ export function cleanText(t) {
         .trim();
 }
 
+// Markdown or an inline colour tag can split a protected phrase. Check the
+// visible version too, but keep the original markup when neither side leaks.
+function screenText(text, redact) {
+    const direct = redact(text);
+    if (!direct) return direct;
+    const plain = visibleText(direct).normalize('NFKC').replace(/[*_~\x60\u200B-\u200F\uFEFF]/gu, '');
+    const screened = redact(plain);
+    return screened === plain ? direct : screened;
+}
+
+// A hidden setup is available to the narrator in the original message. It
+// has not happened yet and must not enter the player's recap as an event.
+function memoryText(text, redact) {
+    const prose = narration(text).replace(/<!--(?!\s*(?:actor\b|voice\b|elapsed:))[^]*?(?:-->|$)/giu, '');
+    return screenText(prose, redact);
+}
+
 /** Форматирует сообщения [from, to) для служебной модели. Скрытые (is_system) пропускаются. */
 export function formatMessages(chat, from, to, names = {}) {
     const lines = [];
@@ -243,7 +262,7 @@ export function formatMessages(chat, from, to, names = {}) {
         const m = chat[i];
         if (!m || m.is_system) continue;
         const name = m.name || (m.is_user ? names.user : names.char) || (m.is_user ? 'User' : 'Character');
-        const text = cleanText(redact(m.mes));
+        const text = memoryText(m.mes, redact).trim();
         if (!text) continue;
         lines.push(`#${i} ${name}: ${text}`);
     }
@@ -384,6 +403,23 @@ export function settings() {
     }
     return s;
 }
+
+// Read without creating settings during an OOC preview. Apply through the same
+// prompt store as the manual editor so reset, undo and imports see one value.
+export const translationEditSource = {
+    id: 'memory:translate_edit',
+    label: 'Перевод ответов · Редактура повествования',
+    schema: false,
+    read: () => ctx().extensionSettings[MODULE]?.prompts?.translate_edit || DEFAULT_PROMPTS.translate_edit,
+    write(value) {
+        if (!value?.trim()) throw new Error('Пустая инструкция редактуры');
+        settings().prompts.translate_edit = value;
+        const doc = globalThis.document;
+        const field = doc?.getElementById('em_prompt_text');
+        if (field && doc.getElementById('em_prompt_select')?.value === 'translate_edit') field.value = value;
+        ctx().saveSettingsDebounced();
+    },
+};
 
 function hasChat() {
     const c = ctx();
@@ -654,6 +690,12 @@ export function applyInjections() {
     c.setExtensionPrompt(KEY_STATE, st, POS.IN_CHAT, Number(s.stateDepth), false, 0);
 }
 
+function previousTurn(chat, idx) {
+    for (let i = idx - 1; i >= 0; i--) {
+        if (chat[i] && !chat[i].is_system && !chat[i].extra?.elephantAbilityReceipt) return chat[i];
+    }
+}
+
 async function checkReply(mesId) {
     const s = settings();
     if (!s.enabled || s.replyCheck === 'off' || !hasChat()) return;
@@ -663,13 +705,14 @@ async function checkReply(mesId) {
     const idx = Number.isInteger(mesId) ? mesId : chat.length - 1;
     const msg = chat[idx];
     if (!data?.state || !msg || msg.is_user || msg.is_system || idx !== chat.length - 1) return;
+    if (oocExchange(msg.mes, previousTurn(chat, idx))) return;
 
     const chatId = c.getCurrentChatId();
     const current = messageTarget(idx);
     const verdict = await callModel(s.prompts.goldfish_system, fillTemplate(s.prompts.reply_check, {
-        state: data.state,
+        state: memoryText(data.state, redactStoryForSummary(chat)),
         messages: formatMessages(chat, Math.max(0, idx - 2), idx, names()),
-        reply: cleanText(msg.mes),
+        reply: narration(msg.mes),
     }), 'critic');
     if (!current() || idx !== ctx().chat.length - 1 || !s.enabled || s.replyCheck === 'off') return;
     const res = parseReplyCheck(verdict);
@@ -708,6 +751,9 @@ function isPlaceholderText(mes) {
 function refreshMessage(idx) {
     const c = ctx();
     const m = c.chat[idx];
+    // updateMessageBlock replaces .mes_text, including the unsaved textarea.
+    const editor = globalThis.document?.getElementById?.('curEditTextarea');
+    if (editor?.closest?.('.mes[mesid]')?.getAttribute('mesid') === String(idx)) return;
     if (m && typeof c.updateMessageBlock === 'function') c.updateMessageBlock(idx, m);
 }
 
@@ -750,6 +796,11 @@ function veilOff({ scrollTo = null } = {}) {
 // ---------------------------------------------------------------------------
 let live = { on: false };
 
+function incomingEnabled() {
+    const s = settings();
+    return s.translateEnabled && s.translateIncoming;
+}
+
 function liveEligible() {
     const s = settings();
     if (!s.translateEnabled || !s.translateIncoming) return false;
@@ -757,63 +808,101 @@ function liveEligible() {
     return Boolean(s.translatorProfile || s.helperProfile || ctx().extensionSettings?.elephant_stage?.helperModel);
 }
 
-/** Paragraphs of a message; an HTML comment or block that spans blank lines stays in one piece. */
-function splitParas(text) {
-    const raw = String(text ?? '').split(/\n[ \t]*\n/);
-    const out = [];
-    let buf = null;
-    const open = (t) => (t.match(/<!--/g) || []).length > (t.match(/-->/g) || []).length
-        || (t.match(/<(div|style|table|details)\b/gi) || []).length > (t.match(/<\/(div|style|table|details)>/gi) || []).length;
-    for (const p of raw) {
-        buf = buf === null ? p : `${buf}\n\n${p}`;
-        if (!open(buf)) { out.push(buf); buf = null; }
-    }
-    if (buf !== null) out.push(buf);
-    return out;
+// A settings change invalidates display results, never the player's original
+// (stored as the reverse translation). Legacy chats are read without a bulk redo.
+function displayPlan(m, idx) {
+    const s = settings();
+    const edit = s.translateEdit && !m.is_user && !oocExchange(m.mes, previousTurn(ctx().chat, idx)) ? s.prompts.translate_edit : '';
+    const glossary = glossaryText();
+    const { translator_system: system, translate_display: template } = s.prompts;
+    const key = hashText(JSON.stringify([s.translateTarget, s.translateVtk, system, template, edit, glossary]));
+    return { key, system, template, edit, glossary, maskVtk: !s.translateVtk, target: s.translateTarget };
 }
 
 function liveReset(on) {
-    // In-flight paragraph promises belong only to the stream that started them.
-    live = { on, chatId: ctx().getCurrentChatId?.() };
-    live.queued = 0;      // how many paragraphs of the stream are queued
-    live.paras = [];      // original paragraphs in order
-    live.trans = [];      // their translations (same index)
-    live.byText = new Map();
-    live.busy = null;     // promise of the paragraph being translated
-    live.mesId = null;
+    live = { on, chatId: ctx().getCurrentChatId?.(), paras: [], trans: [], seen: 0 };
 }
 
-async function translateChunk(text, idx, priorPairs) {
+function sameLiveMessage(session, idx) {
+    const m = ctx().chat?.[idx];
+    return session === live && session.chatId === ctx().getCurrentChatId?.()
+        && session.mesId === idx && m && session.message === m && session.swipe === m.swipe_id;
+}
+
+function privacyState(chat) {
+    return chat.findLast(m => m?.extra?.elephant_game?.state)?.extra.elephant_game.state
+        ?? ctx().chatMetadata?.elephant_game?.initial;
+}
+
+function translationPrivacy(chat) {
+    const state = privacyState(chat);
+    const secrets = state?.secrets;
+    if (secrets == null || (Array.isArray(secrets) && !secrets.length)) return { redact: value => value, permitted: () => true };
+    const validTerm = value => typeof value === 'string' && value.trim();
+    // Without the original literals, a translated paraphrase cannot be
+    // checked. Incomplete old saves still get the current visible text.
+    if (!Array.isArray(secrets) || !secrets.every(s => validTerm(s?.fact) && Array.isArray(s.literals) && s.literals.every(validTerm))) {
+        return { redact: () => '', permitted: () => false };
+    }
+    const filter = secretRedactor(state);
+    const redact = text => screenText(text, filter);
+    return { redact, permitted: value => redact(value) === value };
+}
+
+// A game report can arrive while a translation is running. An on-screen
+// disclosure permits translating that fact, not adding a different one.
+function checkDisclosure(chat, original, translated) {
+    const state = privacyState(chat);
+    if (!Array.isArray(state?.secrets) || !state.secrets.length) return;
+    const shown = visibleText(translated);
+    if (publicText(state)(shown)) return;
+    const source = visibleText(original);
+    for (const secret of state.secrets) {
+        const safe = publicText({ secrets: [secret] });
+        if (safe(source) && !safe(shown)) throw new Error('В переводе появились новые сведения. Сохранён прежний текст.');
+    }
+}
+
+async function translateChunk(text, idx, priorPairs, plan, source) {
+    const masked = maskDisplay(text, plan.maskVtk);
+    if (!masked.translatable) return text;
     const s = settings();
-    const { masked, parts } = maskProtected(text, { maskVtk: !s.translateVtk });
-    if (!/\p{L}/u.test(masked.replace(/⟦\d+⟧/g, ''))) return text; // only markup: nothing to translate
-    const c = ctx();
+    const chat = ctx().chat;
     const nm = names();
-    const m = c.chat[idx];
-    const before = buildContextPairs(c.chat, idx, Number(s.translateContext), nm) || '';
-    const speaker = m?.name || nm.char;
+    const m = chat[idx];
+    const { redact, permitted } = translationPrivacy(chat);
+    const state = redact(stripForContext(getData()?.state, Infinity));
+    const before = buildContextPairs(chat, idx, Number(s.translateContext), nm, permitted);
+    priorPairs = priorPairs.filter(pair => pair.every(permitted));
+    const speaker = m.name || (m.is_user ? nm.user : nm.char);
     const same = priorPairs.length ? `\n\n[${speaker} — this same message so far, original]\n${priorPairs.map(p => p[0]).join('\n\n')}\n[${speaker} — this same message so far, translation]\n${priorPairs.map(p => p[1]).join('\n\n')}` : '';
-    const raw = await callModel(s.prompts.translator_system, fillTemplate(s.prompts.translate_display, {
-        glossary: glossaryText(),
-        state: getData()?.state || '(none)',
+    const edit = plan.edit && isStory(source, previousTurn(chat, idx)) ? '\n\n' + plan.edit : '';
+    const prompt = fillTemplate(plan.template, {
+        glossary: plan.glossary.split('\n').filter(permitted).join('\n') || '(none)',
+        state: state || '(none)',
         context: (before + same) || '(none)',
         speaker,
-        target: s.translateTarget,
-        text: masked,
-    }), 'translator', s.translateMaxTokens);
-    const out = cleanTranslation(raw);
-    if (!out) throw new Error('empty translation');
-    return keepSpeechColours(text, unmaskProtected(out, parts, text));
+        target: plan.target,
+        text: masked.masked,
+    });
+    const raw = await callModel(subst(plan.system) + edit, subst(prompt), 'translator', s.translateMaxTokens, { literal: true });
+    const textOut = restoreDisplay(masked, narration(raw));
+    if (!textOut) throw new Error('В переводе изменились реплики, разметка или числа. Сохранён прежний текст.');
+    checkDisclosure(chat, text, textOut);
+    return textOut;
 }
 
-function pairsBefore(i) {
+function pairsBefore(session, end) {
     const out = [];
-    for (let k = Math.max(0, i - 3); k < i; k++) if (live.trans[k] !== undefined) out.push([live.paras[k], live.trans[k]]);
+    for (let k = Math.max(0, end - 3); k < end; k++) {
+        const original = stripForContext(session.paras[k].text);
+        if (original) out.push([original, stripForContext(session.trans[k])]);
+    }
     return out;
 }
 
 function renderLive() {
-    if (!live.on || live.mesId === null) return;
+    if (!live.on || live.mesId == null) return;
     const c = ctx();
     const $mes = $(`#chat .mes[mesid="${live.mesId}"]`);
     if (!$mes.length) return;
@@ -826,149 +915,162 @@ function renderLive() {
         const t = live.trans[shown];
         const html = typeof c.messageFormatting === 'function' ? c.messageFormatting(t, m?.name, false, false, live.mesId) : escapeHtml(t);
         const paragraph = $('<div class="em-live-p"></div>').html(html).appendTo($live);
-        globalThis.ElephantCore?.voices?.liveParagraph?.(paragraph[0], live.paras[shown] || t, t);
+        globalThis.ElephantCore?.voices?.liveParagraph?.(paragraph[0], live.paras[shown].text, t);
         shown++;
     }
     $live.attr('data-n', shown);
 }
 
 function pumpLive() {
-    if (!live.on || live.busy) return;
-    const i = live.trans.findIndex((t, k) => t === undefined && k < live.queued);
-    const next = i >= 0 ? i : (live.trans.length < live.queued ? live.trans.length : -1);
-    if (next < 0) return;
-    const text = live.paras[next];
-    const idx = live.mesId;
     const session = live;
-    live.busy = translateChunk(text, idx, pairsBefore(next))
-        .then((t) => {
-            if (session !== live || session.chatId !== ctx().getCurrentChatId?.()) return;
-            session.trans[next] = t;
-            session.byText.set(text, t);
-            renderLive();
+    const i = session.trans.length;
+    const idx = session.mesId;
+    if (!session.on || session.busy || session.error || session.previewFailed || i >= session.paras.length || !sameLiveMessage(session, idx)) return;
+    if (!liveEligible() || session.plan.key !== displayPlan(session.message, idx).key) {
+        session.on = false;
+        $('#chat .em-tr-live').remove();
+        return;
+    }
+    session.busy = translateChunk(session.paras[i].text, idx, pairsBefore(session, i), session.plan, narration(session.message.mes))
+        .then((text) => {
+            if (!sameLiveMessage(session, idx)) return;
+            session.trans.push(text);
+            if (!session.on) return;
+            try {
+                renderLive();
+            } catch (error) {
+                // A failed preview/animation must not discard a good translation.
+                // Keep this prefix and process the remainder once the reply settles.
+                session.previewFailed = true;
+                console.warn('[Elephant Memory] live preview', error);
+            }
         })
-        .catch((e) => { console.warn('[Elephant Memory] live translate', e); session.failed = true; })
-        .finally(() => { session.busy = null; if (session === live && !session.failed) pumpLive(); });
+        .catch((error) => { session.error = error; })
+        .finally(() => { session.busy = null; if (session === live) pumpLive(); });
 }
 
 function onStreamText(text) {
-    if (!live.on || typeof text !== 'string' || live.failed) return;
+    if (!live.on || typeof text !== 'string' || live.error || live.previewFailed) return;
     if (ctx().getCurrentChatId?.() !== live.chatId) { live.on = false; return; }
-    if (live.mesId === null) {
-        const chat = ctx().chat ?? [];
-        const last = chat.length - 1;
-        if (last < 0 || chat[last].is_user) return;
-        live.mesId = last;
+    const chat = ctx().chat ?? [];
+    const idx = chat.length - 1;
+    const m = chat[idx];
+    if (!m || m.is_user || m.is_system) return;
+    // STREAM_TOKEN_RECEIVED runs before ST removes reasoning and cleans the
+    // latest token. Only read paragraphs ST already made visible last frame.
+    const raw = m.mes;
+    if (!raw || raw.length > text.length + 4 || raw.length === live.seen) return;
+    const from = live.seen;
+    live.seen = raw.length;
+    if (raw.length > from && !raw.slice(Math.max(0, from - 3)).includes('\n')) return;
+    const source = narration(raw);
+    if (!live.message) {
+        live.mesId = idx;
+        live.message = m;
+        live.swipe = m.swipe_id;
+        live.plan = displayPlan(m, idx);
     }
-    const paras = splitParas(text);
-    // Everything but the last paragraph is finished.
-    for (let k = live.queued; k < paras.length - 1; k++) {
-        if (!paras[k].trim()) continue;
-        live.paras[k] = paras[k];
-        live.queued = k + 1;
+    if (!sameLiveMessage(live, idx)) return;
+    const paras = closedParagraphs(source);
+    if (live.paras.some((p, i) => p.text !== paras[i]?.text)) {
+        // A provider rewrote its prefix. Wait for the settled source.
+        live.on = false;
+        $('#chat .em-tr-live').remove();
+        return;
     }
+    live.paras = paras;
     pumpLive();
 }
 
-/** The reply is complete: reuse finished paragraphs, translate the rest, store the result. */
-async function finishLive(idx) {
-    const c = ctx();
-    const m = c.chat?.[idx];
-    if (!live.on || !m || live.failed || c.getCurrentChatId?.() !== live.chatId) { live.on = false; return false; }
-    live.on = false;
-    const session = live;
-    const current = messageTarget(idx);
-    session.finishing = true;
-    try { return await finishLiveInner(idx, m, () => session === live && current()); }
-    finally { session.finishing = false; }
+/** Reuse only the matching prefix. Equal lines spoken twice can translate
+ * differently. Send the remaining paragraphs together in a single request. */
+async function finishTranslation(idx, source, plan, session, current) {
+    if (!session) return translateChunk(source, idx, [], plan, source);
+    await session.busy;
+    if (!current()) return null;
+    if (session.error) throw session.error;
+    let prefix = '';
+    let start = 0;
+    let i = 0;
+    const paragraphs = closedParagraphs(source);
+    // The final ST cleanup may strip the delimiter after a completed line.
+    const tail = paragraphs.at(-1)?.end ?? 0;
+    paragraphs.push({ start: tail, end: source.length, text: source.slice(tail).trimEnd() });
+    for (const p of paragraphs) {
+        if (i >= session.trans.length || p.text !== session.paras[i].text) break;
+        prefix += source.slice(start, p.start) + session.trans[i++] + source.slice(p.start + p.text.length, p.end);
+        start = p.end;
+    }
+    const rest = source.slice(start);
+    if (!rest.trim()) return prefix + rest;
+    return prefix + await translateChunk(rest, idx, pairsBefore(session, i), plan, source);
 }
 
-async function finishLiveInner(idx, m, current) {
-    const c = ctx();
-    try { await live.busy; } catch { /* handled */ }
-    if (!current()) return false;
-    const paras = splitParas(m.mes);
-    const out = [];
-    const pairs = [];
-    for (const p of paras) {
-        let t = live.byText.get(p);
-        if (t === undefined) {
-            if (!p.trim()) { out.push(p); continue; }
-            t = await translateChunk(p, idx, pairs.slice(-3));
-            if (!current()) return false;
-            // Show it right away while the rest is finishing.
-            live.trans.push(t);
-        }
-        out.push(t);
-        pairs.push([p, t]);
-        live.on = true; live.mesId = idx; live.trans = [...out]; renderLive(); live.on = false;
+function discardStaleTranslation(idx, m) {
+    if (m.extra?.em_tr && m.extra.em_tr.src !== hashText(m.mes)) {
+        if (m.extra.display_text === m.extra.em_tr.text) delete m.extra.display_text;
+        delete m.extra.em_tr;
+        refreshMessage(idx);
     }
-    if (!current()) return false;
-    const text = out.join('\n\n');
-    m.extra ??= {};
-    m.extra.em_tr = { src: hashText(m.mes), text };
-    m.extra.display_text = text;
-    $(`#chat .mes[mesid="${idx}"] .em-tr-live`).remove();
-    refreshMessage(idx);
-    await c.saveChat?.();
-    return true;
 }
 
 /** Переводит сообщение для показа (оригинал остаётся в промпте). */
-export async function translateForDisplay(idx, { force = false } = {}) {
+export async function translateForDisplay(idx, { force = false, session = null, automatic = false } = {}) {
     const m = ctx().chat?.[idx];
     if (!m || m.is_system || isPlaceholderText(m.mes)) return false;
     if (typeof m.extra !== 'object' || !m.extra) m.extra = {};
+    discardStaleTranslation(idx, m);
 
-    const src = hashText(m.mes);
-    if (!force && m.extra.em_tr?.src === src) {
-        if (m.extra.display_text !== m.extra.em_tr.text) {
-            m.extra.display_text = m.extra.em_tr.text;
-            refreshMessage(idx);
+    const plan = displayPlan(m, idx);
+    const cached = m.extra.em_tr;
+    if (cached && (!force || (m.is_user && !cached.key))) {
+        if (cached.hidden) return true;
+        if (m.is_user || !cached.key || cached.key === plan.key) {
+            if (m.extra.display_text !== cached.text) {
+                m.extra.display_text = cached.text;
+                refreshMessage(idx);
+            }
+            return true;
         }
-        return true;
     }
 
     const previous = translating.get(m);
     if (previous?.current()) return previous.pending;
-    const request = { current:messageTarget(idx) };
+    const target = messageTarget(idx);
+    const extra = m.extra;
+    const request = {
+        current: () => target() && m.extra === extra && (!automatic || incomingEnabled())
+            && (!session || sameLiveMessage(session, idx)) && displayPlan(m, idx).key === plan.key,
+    };
     const current = () => request.current() && translating.get(m) === request;
     translating.set(m, request);
-    request.pending = translateMessage(idx, m, src, current).finally(() => {
+    request.pending = translateMessage(idx, m, plan, session, current).finally(() => {
         if (translating.get(m) === request) translating.delete(m);
     });
     return request.pending;
 }
 
-async function translateMessage(idx, m, src, current) {
+async function translateMessage(idx, m, plan, session, current) {
     const c = ctx();
-    const s = settings();
-    const chat = c.chat;
     try {
-        const { masked, parts } = maskProtected(m.mes, { maskVtk: !s.translateVtk });
-        const nm = names();
-        const speaker = m.name || (m.is_user ? nm.user : nm.char);
-        const raw = await callModel(s.prompts.translator_system, fillTemplate(s.prompts.translate_display, {
-            glossary: glossaryText(),
-            state: getData()?.state || '(none)',
-            context: buildContextPairs(chat, idx, Number(s.translateContext), nm) || '(none)',
-            speaker,
-            target: s.translateTarget,
-            text: masked,
-        }), 'translator', s.translateMaxTokens);
-        const out = cleanTranslation(raw);
-        // Чат сменился или сообщение изменилось, пока шёл перевод
-        if (!out || !current()) return false;
-        const text = keepSpeechColours(m.mes, unmaskProtected(out, parts, m.mes));
-        m.extra.em_tr = { src, text };
+        const text = await finishTranslation(idx, narration(m.mes), plan, session, current);
+        if (!text || !current()) return false;
+        if (session?.trans.length) checkDisclosure(c.chat, m.mes, text);
+        m.extra.em_tr = { src: hashText(m.mes), text, key: plan.key };
         m.extra.display_text = text;
+        if (session) $('#chat .em-tr-live').remove();
         refreshMessage(idx);
         await c.saveChat?.();
         return true;
     } catch (e) {
         if (!current()) return false;
         console.error('[Elephant Memory] translate', e);
-        toast().error(String(e?.cause?.message || e?.message || e), 'Elephant Memory: ошибка перевода');
+        const detail = e?.cause?.message || e?.message || String(e);
+        const friendly = {
+            'helper-response-truncated': 'Перевод оборвался. Увеличьте лимит токенов перевода.',
+            'helper-empty-response': 'Переводчик вернул пустой ответ.',
+        };
+        toast().error(Object.hasOwn(friendly, detail) ? friendly[detail] : detail, 'Elephant Memory: ошибка перевода');
         return false;
     }
 }
@@ -1030,15 +1132,19 @@ export async function toggleTranslation(idx) {
     const c = ctx();
     const m = c.chat?.[idx];
     if (!m) return;
-    if (typeof m.extra !== 'object' || !m.extra) m.extra = {};
-    if (m.extra.display_text) {
+    discardStaleTranslation(idx, m);
+    if (m.extra?.display_text) {
+        translating.delete(m);
+        if (m.extra.em_tr) m.extra.em_tr.hidden = true;
         delete m.extra.display_text;
         refreshMessage(idx);
         await c.saveChat?.();
         return;
     }
-    if (m.extra.em_tr?.src === hashText(m.mes)) {
-        m.extra.display_text = m.extra.em_tr.text;
+    const cached = m.extra?.em_tr;
+    if (cached && (m.is_user || !cached.key || cached.key === displayPlan(m, idx).key)) {
+        delete cached.hidden;
+        m.extra.display_text = cached.text;
         refreshMessage(idx);
         await c.saveChat?.();
         return;
@@ -1047,26 +1153,21 @@ export async function toggleTranslation(idx) {
 }
 
 /** После правки или свайпа: подставить сохранённый перевод или перевести заново. */
-export async function syncTranslation(idx) {
+export async function syncTranslation(idx, { repaint = false } = {}) {
     const s = settings();
-    const c = ctx();
-    const m = c.chat?.[idx];
-    if (!m?.extra?.em_tr && !(s.translateEnabled && s.translateIncoming && !m?.is_user)) return;
-    if (!m || isPlaceholderText(m.mes)) return;
-    if (m.extra?.em_tr?.src === hashText(m.mes)) {
-        if (!m.extra.display_text) {
-            m.extra.display_text = m.extra.em_tr.text;
-            refreshMessage(idx);
-        }
-        return;
-    }
-    // Текст изменился — старый перевод больше не соответствует
-    if (m.extra?.em_tr) {
-        delete m.extra.em_tr;
-        delete m.extra.display_text;
+    const m = ctx().chat?.[idx];
+    if (!m || m.is_system || isPlaceholderText(m.mes)) return;
+    discardStaleTranslation(idx, m);
+    // ST paints the raw message on both save and cancel, even if the cached
+    // display value has not changed. Restore it without another model call.
+    const cached = m.extra?.em_tr;
+    if (repaint && cached && !cached.hidden && m.extra.display_text === cached.text) refreshMessage(idx);
+    if (s.translateEnabled && s.translateIncoming && !m.is_user) {
+        await translateForDisplay(idx, { automatic: true });
+    } else if (m.extra?.em_tr && !m.extra.em_tr.hidden && !m.extra.display_text) {
+        m.extra.display_text = m.extra.em_tr.text;
         refreshMessage(idx);
     }
-    if (s.translateEnabled && s.translateIncoming && !m.is_user) await translateForDisplay(idx);
 }
 
 function warnBuiltinTranslate() {
@@ -1090,13 +1191,15 @@ export async function showRecap() {
     const current = messageTarget(idx);
     setStatus('Готовлю пересказ…');
     try {
-        const text = await callModel(s.prompts.chronicler_system, fillTemplate(s.prompts.recap, {
-            long_term: [...data.arcs, ...data.scenes].map(e => e.text).join('\n\n') || '(none)',
-            state: data.state || '(none)',
+        const redact = redactStoryForSummary(chat);
+        const summary = await callModel(s.prompts.chronicler_system, fillTemplate(s.prompts.recap, {
+            long_term: [...data.arcs, ...data.scenes].map(e => memoryText(e.text, redact)).join('\n\n') || '(none)',
+            state: memoryText(data.state, redact) || '(none)',
             messages: formatMessages(chat, Math.max(0, chat.length - 6), chat.length, names()) || '(none)',
             target: s.translateTarget,
             max_words: s.recapWords,
         }));
+        const text = screenText(stripForContext(summary, Infinity), redact).replaceAll('[private detail withheld]', '…');
         if (!text || !current() || ctx().chat.length !== idx + 1) return '';
         const html = `<h3>Где мы остановились</h3><div style="text-align:left">${escapeHtml(text).replace(/\n/g, '<br>')}</div>`;
         if (c.callGenericPopup) await c.callGenericPopup(html, c.POPUP_TYPE?.TEXT ?? 1, '', { wide: true });
@@ -1241,7 +1344,9 @@ function bindSettings() {
 
     // Редактируемые промпты
     const $promptSelect = $('#em_prompt_select');
-    for (const k of Object.keys(DEFAULT_PROMPTS)) $promptSelect.append(new Option(k, k));
+    for (const k of Object.keys(DEFAULT_PROMPTS)) {
+        $promptSelect.append(new Option(k === 'translate_edit' ? translationEditSource.label : k, k));
+    }
     const showPrompt = () => $('#em_prompt_text').val(s.prompts[$promptSelect.val()]);
     $promptSelect.on('change', showPrompt);
     $('#em_prompt_text').on('input', function () {
@@ -1417,7 +1522,7 @@ export async function init() {
         recapTimer = setTimeout(() => maybeRecapOnOpen(), 1500);
         const s = settings();
         const chat = ctx().chat ?? [];
-        if (s.translateEnabled && s.translateIncoming && chat.length === 1 && !chat[0].is_user) translateForDisplay(0);
+        if (s.translateEnabled && s.translateIncoming && chat.length === 1 && !chat[0].is_user) translateForDisplay(0, { automatic: true });
     });
 
     // Не ждём здесь служебные вызовы, чтобы не задерживать показ ответа.
@@ -1431,9 +1536,11 @@ export async function init() {
             try {
                 // Сначала перевод (его ждёт игрок), проверка ответа — потом.
                 const s = settings();
+                const streaming = session.on;
+                session.on = false;
                 if (s.translateEnabled && s.translateIncoming) {
-                    const ok = await finishLive(idx).catch((e) => { console.warn('[Elephant Memory] live finish', e); return false; });
-                    if (!ok && current()) await translateForDisplay(idx).catch(() => false);
+                    const reuse = streaming && sameLiveMessage(session, idx) && session.plan.key === displayPlan(session.message, idx).key;
+                    await translateForDisplay(idx, { session: reuse ? session : null, automatic: true });
                 }
                 if (!current()) return;
                 $(`#chat .mes[mesid="${idx}"] .em-tr-live`).remove();
@@ -1445,7 +1552,10 @@ export async function init() {
             } catch (e) {
                 console.error('[Elephant Memory] reply check', e);
             } finally {
-                if (session === live) veilOff();
+                if (session === live) {
+                    if (!target()) $('#chat .em-tr-live').remove();
+                    veilOff();
+                }
             }
             if (!current()) return;
             scheduleMaintain();
@@ -1463,7 +1573,12 @@ export async function init() {
     if (et.GENERATION_STOPPED) ev.on(et.GENERATION_STOPPED, () => { liveReset(false); $('#chat .em-tr-live').remove(); veilOff(); });
     if (et.GENERATION_ENDED) ev.on(et.GENERATION_ENDED, () => {
         const session = live;
-        setTimeout(() => { if (session === live && !translating.has(ctx().chat.at(-1)) && !live.on && !live.finishing) veilOff(); }, 4000);
+        setTimeout(() => {
+            if (session !== live || translating.has(ctx().chat.at(-1))) return;
+            session.on = false;
+            $('#chat .em-tr-live').remove();
+            veilOff();
+        }, 4000);
     });
     if (et.CHAT_CHANGED) ev.on(et.CHAT_CHANGED, () => { liveReset(false); veilOff(); });
 
@@ -1484,7 +1599,7 @@ export async function init() {
     for (const e of [et.MESSAGE_EDITED, et.MESSAGE_UPDATED]) {
         if (e) ev.on(e, (mesId) => {
             refreshUI();
-            syncTranslation(Number(mesId));
+            syncTranslation(Number(mesId), { repaint: e === et.MESSAGE_UPDATED });
         });
     }
     if (et.MESSAGE_DELETED) ev.on(et.MESSAGE_DELETED, () => refreshUI());

@@ -8,6 +8,7 @@ import { metadata_keys } from '../../authors-note.js';
 import { ctx, callHelper, hasHelper, recentMessages, toast } from '../stage/helper.js';
 import * as game from '../game/prompts.js';
 import { defaultArtifactPrompt } from '../artifact/store.js';
+import { translationEditSource } from '../memory/index.js';
 
 const KEY = 'elephant_ooc';
 const OOC = /^\s*(?:[([]\s*)?(?:ooc|вне роли)\s*[\])]?\s*[:：\-–—]\s*/iu;
@@ -149,6 +150,7 @@ async function collect(undo = []) {
             c.saveSettingsDebounced();
         }, Boolean(definition.locked));
     }
+    sources.push(translationEditSource);
     add('artifact', 'Системная инструкция · генератор предметов',
         () => settings().artifactPrompt ?? defaultArtifactPrompt, value => {
             settings().artifactPrompt = value;
@@ -173,6 +175,7 @@ export function buildEdits(proposal, originals) {
             if (index < 0 || index !== text.lastIndexOf(edit.before)) continue;
             value = text.slice(0, index) + edit.after + text.slice(index + edit.before.length);
         }
+        if (edit.id === translationEditSource.id && !value.trim()) continue;
         if (value === text || value.length > Math.max(32000, text.length + 3000)) continue;
         const clearedTone = edit.id.startsWith('game:') && game.optionalTone(edit.id.slice(5)) && !value.trim();
         if (!clearedTone && game.varsOf(text).some(variable => !game.varsOf(value).includes(variable))) continue;
@@ -255,7 +258,7 @@ async function importChanges(file) {
             if (typeof current !== 'string') { unavailable.push(edit.label); continue; }
             const restored = prepareRestore(edit, current, source.schema, game.varsOf, edit.id.startsWith('game:') && game.optionalTone(edit.id.slice(5)));
             if (restored.status === 'same') { same++; continue; }
-            if (restored.status === 'incompatible') { unavailable.push(source.label); continue; }
+            if (restored.status === 'incompatible' || (source.id === translationEditSource.id && !restored.value.trim())) { unavailable.push(source.label); continue; }
             edits.push({ id: edit.id, label: source.label, old: current, value: restored.value, before: current, after: restored.value,
                 selected: !restored.conflict,
                 reason: restored.conflict ? 'Исходный текст отличается. Отметьте правку, если хотите заменить текущий блок версией из файла.' : 'Восстановление из файла.' });

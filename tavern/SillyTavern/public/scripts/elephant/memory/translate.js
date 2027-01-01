@@ -3,6 +3,8 @@
  * Здесь только чистые функции и промпты; работа с ST — в index.js.
  */
 
+import { withoutDrafts } from '../stage/visible.js';
+
 /** Previous defaults: a stored prompt equal to one of these was never edited and is upgraded. */
 export const OLD_TRANSLATE_DEFAULTS = {
     translator_system: [`You are a professional literary translator working on an ongoing interactive story (fiction for consenting adults). Translate faithfully and naturally, the way a skilled human translator of novels would.
@@ -22,6 +24,8 @@ export const TRANSLATE_PROMPTS = {
 - Keep markup intact: HTML tags and attributes, markdown (*, _, **), line breaks, emoji and placeholders like ⟦0⟧ stay exactly where they are. Use «ёлочки» for quotation marks and an em dash for interrupted speech. Translate only human-readable text.
 - A protected span of intentional foreign speech stands exactly where its placeholder is. Keep the placeholder in the same order and do not add a translation or explanation for it.
 - Do not summarize, add, explain or skip anything. Output only the translation.`,
+
+    translate_edit: `In narration, express every detail economically. Use the concrete action already present. Fold filler and stacked synonyms into it ("Suddenly, without warning, the lock made a soft clicking sound" → "Замок вдруг тихо щёлкнул" in Russian). Distinguish redundant wording from a second action, a telling gesture, tension or a deliberate pause. Keep every actor, clue, digit, time, negation, uncertainty and consequence in order. Never explain subtext or resolve a choice. Translate dialogue in full, with each speaker’s rhythm and intentional repetitions. Keep documents, OOC and game text faithful. Preserve each line, paragraph, tag and placeholder. When unsure, translate in full.`,
 
     translate_display: `Glossary (original → translation):
 {{glossary}}
@@ -77,7 +81,7 @@ export function hasCyrillic(text) {
 }
 
 // Explicitly marked in-world speech retains its language in the translated view.
-const LANGUAGE_SPAN = /<span\b(?=[^>]*\slang\s*=\s*(?:"[a-z]{2,8}(?:-[a-z0-9]{1,8})*"|'[a-z]{2,8}(?:-[a-z0-9]{1,8})*'|[a-z]{2,8}(?:-[a-z0-9]{1,8})*(?=[\s>])))[^>]*>(?:(?!<\/?span\b)[\s\S])*<\/span\s*>/gi;
+export const LANGUAGE_SPAN = /<span\b(?=[^>]*\slang\s*=\s*(?:"[a-z]{2,8}(?:-[a-z0-9]{1,8})*"|'[a-z]{2,8}(?:-[a-z0-9]{1,8})*'|[a-z]{2,8}(?:-[a-z0-9]{1,8})*(?=[\s>])))[^>]*>(?:(?!<\/?span\b)[\s\S])*<\/span\s*>/gi;
 const isLanguageSpan = part => /^<span\b[^>]*\slang\s*=/i.test(part);
 
 /**
@@ -195,22 +199,26 @@ export function mergeGlossary(...sources) {
  */
 /** Укорачивает сообщение для контекста: без VTK, комментариев и стилей. */
 export function stripForContext(text, maxChars = 1200) {
-    let t = String(text ?? '')
-        .replace(/<!--\s*VTK_START\s*-->[\s\S]*?<!--\s*VTK_END\s*-->/gi, '')
-        .replace(/<style[\s\S]*?<\/style>/gi, '')
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .trim();
+    let t = withoutDrafts(String(text ?? '')
+        .replace(/<!--\s*VTK_START\s*-->[^]*?(?:<!--\s*VTK_END\s*-->|$)/giu, '')
+        .replace(/<(style|script)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/giu, '')).trim();
     if (t.length > maxChars) t = t.slice(0, maxChars) + '…';
     return t;
 }
 
-export function buildContextPairs(chat, beforeIdx, count, names = {}) {
+export function buildContextPairs(chat, beforeIdx, count, names = {}, permitted = null) {
     const out = [];
-    for (let i = beforeIdx - 1; i >= 0 && out.length < count; i--) {
+    for (let i = beforeIdx - 1, considered = 0; i >= 0 && considered < count; i--) {
         const m = chat[i];
         if (!m || m.is_system) continue;
+        considered++;
         const name = m.name || (m.is_user ? names.user : names.char) || (m.is_user ? 'User' : 'Character');
-        const tr = m.extra?.display_text;
+        const cache = m.extra?.em_tr;
+        const shown = m.extra?.display_text;
+        const tr = !cache || (!cache.hidden && cache.text === shown && cache.src === hashText(m.mes)) ? shown : '';
+        // A paraphrase may contain none of the private literal's words. Drop
+        // both sides of the pair whenever either version discloses a secret.
+        if (permitted && (!permitted(m.mes) || !permitted(tr))) continue;
         if (tr && tr !== m.mes) out.unshift(`[${name} — original]\n${stripForContext(m.mes)}\n[${name} — translation]\n${stripForContext(tr)}`);
         else out.unshift(`[${name}]\n${stripForContext(m.mes)}`);
     }

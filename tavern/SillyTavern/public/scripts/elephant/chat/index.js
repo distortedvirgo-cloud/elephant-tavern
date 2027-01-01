@@ -1,8 +1,9 @@
 import { heldText, observable, pinQuote } from './direct.js';
 import { bindSpeakers, canInspect, discussion, inspectQuote, offerMaterials } from './direct-ui.js';
 import { watchMessages, replyCache } from './background.js';
+import { ideaWindow, ideaVariables, parseIdeas, ideaLine } from './ideas.js';
 import { visibleText } from '../stage/visible.js';
-import { render as renderPrompt } from '../game/prompts.js';
+import { render as renderPrompt, textOf } from '../game/prompts.js';
 import { openPromptEditor } from '../ooc/index.js';
 /*
  * Elephant Core — the mobile chat screen.
@@ -13,9 +14,8 @@ import { openPromptEditor } from '../ooc/index.js';
  *  • reply ideas: three short options for {{user}} (bold / careful / unexpected)
  *    from the helper model, as chips over the input — tap sends, hold edits.
  */
-import { secretRedactor } from '../game/story-memory.js';
 import { branchChat, createNewBookmark } from '../../bookmarks.js';
-import { ctx, callHelper, hasHelper, memoryState, haptic, log, toast } from '../stage/helper.js';
+import { ctx, callHelper, hasHelper, whenRevealed, haptic, log, toast } from '../stage/helper.js';
 import { canOpenArtifact, openArtifact } from '../artifact/index.js';
 import { getArtifactState } from '../artifact/store.js';
 import { displayItem } from '../artifact/translation.js';
@@ -350,56 +350,54 @@ function clearIdeas() {
     $('#ec-ideas').empty().removeClass('ec-show');
 }
 
-function recentStory(n = 6) {
-    return (ctx().chat ?? []).filter(m => !m.is_system && m.mes).slice(-n)
-        .map(m => `${m.name}: ${visibleText(m.mes).slice(-1000)}`).join('\n\n');
-}
-
-async function requestIdeas(c,current) {
+async function requestIdeas(source,current) {
     const ss = stageSettings();
     const api = globalThis.ElephantGame;
     const gameState = api?.isActive?.() ? api.currentState() : null;
-    const state = memoryState();
-    const prompt = renderPrompt('player_ideas', {
-        state: state ? 'Story state:\n<state>\n' + visibleText(state).slice(0,2000) + '\n</state>\n' : '',
-        messages:recentStory(), user:c.name1, char:c.name2,
-        game:gameState ? 'Game state: ' + api.engine.stateSummary(gameState).slice(0,700)
-            + '\nVisible opening: ' + (gameState.play?.window?.quote || 'none') : '',
-    });
+    const vars = ideaVariables(source, gameState, gameState ? api.engine.energyOf(gameState) : undefined);
+    if (!vars) return [];
+    const prompt = renderPrompt('player_ideas', vars);
     const out = await callHelper(ss, 'You write short, vivid player options for interactive fiction. Output only JSON.', prompt, 480,
         { json:true, requireComplete:true, task:'Варианты ответа' });
     if (!current()) return [];
-    const m = String(out).match(/\{[\s\S]*\}/);
-    const options = m ? JSON.parse(m[0]).options : null;
-    const redact = secretRedactor(gameState);
-    const usable = (Array.isArray(options) ? options : []).filter(o =>
-        [o?.en,o?.ru].some(line => typeof line === 'string' && line.trim() && line.length <= 420)
-        && [o?.en,o?.ru].every(line => line == null || (typeof line === 'string' && (!redact || redact(line) === line) && !/^\s*\//.test(line) && line.length <= 420)));
-    if (!usable.length) throw new Error('пустой ответ');
-    return usable.slice(0,3);
+    return parseIdeas(out, gameState || source.snapshot);
 }
 
 const cachedIdeas = replyCache();
-function ideaRequest(c,last) {
+function ideaRequest(last) {
     const anchored = watchMessages(ctx, [last], {atEnd:true});
-    const valid = () => anchored() && S().ideas !== 'off';
-    return { valid, load:() => cachedIdeas(last,valid,() => requestIdeas(c,valid)) };
+    const enabled = () => anchored() && S().ideas !== 'off' && hasHelper(stageSettings());
+    return async (wanted = () => true) => {
+        if (!enabled()) return null;
+        const api = globalThis.ElephantGame;
+        // Translation and the tracker can finish in either order. These are
+        // existing jobs, never a polling loop or another model request.
+        await Promise.all([whenRevealed(), api?.pendingReport?.(last)]);
+        if (!enabled() || !wanted()) return null;
+        const source = ideaWindow(ctx());
+        if (!source) return null;
+        const active = api?.isActive?.();
+        const prompt = textOf('player_ideas');
+        const current = () => enabled() && source.current(ctx()) && api?.isActive?.() === active && textOf('player_ideas') === prompt;
+        const options = await cachedIdeas(last,current,() => requestIdeas(source,current));
+        return current() ? { options, current } : null;
+    };
 }
 
 function sceneIdeas() {
     const c = ctx(), last = c.chat?.at(-1);
     if (!last || last.is_user || last.is_system || S().ideas === 'off' || !hasHelper(stageSettings())) return null;
-    const {load,valid} = ideaRequest(c,last);
+    const load = ideaRequest(last);
     return async () => {
         try {
-            const lines = await load();
-            return valid() ? lines.map(o => o.ru?.trim() || o.en.trim()) : [];
-        } catch (e) { log('ideas failed', e); return []; }
+            const result = await load();
+            return result?.options.map(o => ideaLine(o,last,true)) || [];
+        } catch (e) { log('ideas failed', e?.name); return []; }
     };
 }
 
 async function loadIdeas(force = false) {
-    if (!force && globalThis.ElephantGame?.suggestAutomatically?.() === false) return;
+    if (S().ideas === 'off') return;
     const c = ctx();
     const id = lastMesId();
     const last = c.chat?.[id];
@@ -409,20 +407,25 @@ async function loadIdeas(force = false) {
     if (!hasHelper(ss)) { if (force) toast().info('Выберите служебную модель в «Сцена и оформление»'); return; }
     clearIdeas();
     const version = ideasVersion;
-    const {load,valid} = ideaRequest(c,last);
-    const current = () => version === ideasVersion && valid();
+    const load = ideaRequest(last);
+    const wanted = () => version === ideasVersion && (force || (!$('#send_textarea').val()?.trim() && $('#ec-quick').prop('hidden')));
     ensureIdeasBar();
     if (force) $('#ec-ideas').addClass('ec-show').html('<div class="ec-idea ec-loading">Подбираю реплики…</div>');
     try {
-        const usable = await load();
-        if (!current()) return;
-        if (!force && ($('#send_textarea').val()?.trim() || !$('#ec-quick').prop('hidden'))) return;
-        renderIdeas(usable.slice(0, 3),current);
+        const result = await load(() => wanted() && (force || globalThis.ElephantGame?.suggestAutomatically?.() !== false));
+        if (!wanted()) return;
+        if (!result || (!result.options.length && !force)) { clearIdeas(); return; }
+        if (!result.options.length) {
+            $('#ec-ideas').html('<div class="ec-idea ec-loading">Для этой реплики нет готовых вариантов</div>');
+            ideasTimer = setTimeout(clearIdeas, 3000);
+            return;
+        }
+        renderIdeas(result.options, () => version === ideasVersion && result.current());
     } catch (e) {
-        if (!current()) return;
-        log('ideas failed', e);
+        if (!wanted()) return;
+        log('ideas failed', e?.name);
         if (!force) return;
-        $('#ec-ideas').html(`<div class="ec-idea ec-loading">Не получилось: ${escapeHtml(e.message || e)}</div>`);
+        $('#ec-ideas').html('<div class="ec-idea ec-loading">Варианты ответа пока недоступны</div>');
         ideasTimer = setTimeout(clearIdeas, 3000);
     }
 }
@@ -434,7 +437,8 @@ function renderIdeas(options, current) {
     if (options.length) globalThis.ElephantGame?.markSuggestion?.('shown');
     for (const o of options) {
         const [icon, label] = Object.hasOwn(TONE,o.tone) ? TONE[o.tone] : ['✨', ''];
-        const $b = $(`<button class="ec-idea" data-tone="${escapeHtml(o.tone)}"><small>${icon} ${label}</small><span>${escapeHtml(o.ru || o.en)}</span></button>`);
+        const line = ideaLine(o,ctx().chat.at(-1),globalThis.ElephantGame?.isActive?.());
+        const $b = $(`<button type="button" class="ec-idea" data-tone="${escapeHtml(o.tone)}"><small>${icon} ${label}</small><span>${escapeHtml(line)}</span></button>`);
         // A scroll through the bar must never pick an idea: only a still tap sends, a still hold edits.
         let held = false;
         let moved = false;
@@ -454,7 +458,12 @@ function renderIdeas(options, current) {
                 if (Math.abs(p.clientX - x0) > 8 || Math.abs(p.clientY - y0) > 8) { moved = true; clearTimeout(t); }
             })
             .on('touchend mouseup mouseleave touchcancel', () => clearTimeout(t))
-            .on('click', (e) => { if (held || moved || !current()) { e.preventDefault(); return; } useIdea(o, !globalThis.ElephantGame?.isActive?.()); });
+            .on('click', (e) => {
+                e.preventDefault();
+                if (held || moved || !$b[0].isConnected) return;
+                if (!current()) { clearIdeas(); return; }
+                useIdea(o, !globalThis.ElephantGame?.isActive?.());
+            });
         $bar.append($b);
     }
 }
@@ -464,7 +473,7 @@ function useIdea(o, send) {
     if (!$ta.length || $ta.prop('disabled')) return;
     const draft = $ta.val() || '';
     if (draft.trim()) send = false;
-    const line = globalThis.ElephantGame?.isActive?.() ? o.ru?.trim() || o.en.trim() : o.en?.trim() || o.ru.trim();
+    const line = ideaLine(o,ctx().chat.at(-1),globalThis.ElephantGame?.isActive?.(),send);
     $ta.val((draft.trim() ? draft + '\n' : '') + line).trigger('input');
     globalThis.ElephantGame?.markSuggestion?.('picked');
     clearIdeas();
@@ -502,12 +511,18 @@ export async function init() {
     $('#send_textarea').on('input.ecIdeas', function () {
         if (this.value.trim() && $('#ec-ideas').hasClass('ec-show')) clearIdeas();
     });
-    ev.on(et.MESSAGE_RECEIVED, (_id, type) => {
+    ev.on(et.MESSAGE_RECEIVED, (id, type) => {
         clearIdeas();
-        if (['impersonate','extension'].includes(type)) return;
-        if (S().ideas === 'auto') ideasTimer = setTimeout(() => loadIdeas(false), 400);
+        if (S().ideas !== 'auto' || ['impersonate','extension'].includes(type) || Number(id) !== lastMesId()) return;
+        const anchored = watchMessages(ctx, [ctx().chat[Number(id)]], {atEnd:true});
+        ideasTimer = setTimeout(() => { if (anchored()) loadIdeas(false); }, 400);
     });
-    for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.GENERATION_STARTED]) if (e) ev.on(e, () => { closeActions(); closeQuick(); clearIdeas(); });
+    const resetChatActions = () => { closeActions(); closeQuick(); clearIdeas(); };
+    for (const e of [et.MESSAGE_SENT, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.MESSAGE_EDITED, et.MESSAGE_UPDATED]) if (e) ev.on(e, resetChatActions);
+    if (et.GENERATION_STARTED) ev.on(et.GENERATION_STARTED, (type, _opts, dryRun) => {
+        if (!dryRun && type !== 'quiet') resetChatActions();
+    });
+    $(document).on('click', '.em_tr_toggle', clearIdeas);
 
     if (et.CHAT_CHANGED) ev.on(et.CHAT_CHANGED, () => pinQuote(null));
     document.addEventListener('et-settings-refresh', () => {
@@ -519,7 +534,7 @@ export async function init() {
         S().ideas = this.value;
         c.saveSettingsDebounced();
         closeQuick();
-        if (this.value === 'off') clearIdeas();
+        clearIdeas();
     });
 
     // Android back: our sheet first.

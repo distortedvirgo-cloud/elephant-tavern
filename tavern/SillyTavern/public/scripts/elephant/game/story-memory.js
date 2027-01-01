@@ -1,3 +1,5 @@
+import { visibleText } from '../stage/visible.js';
+
 const PLAYER = '@player';
 const MASK = '[private detail withheld]';
 const clean = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
@@ -115,13 +117,28 @@ export function storyMemoryForTracker(state, player) {
 
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function secretRedactor(state) {
-    const terms = [...new Set((state?.secrets || []).flatMap(secret => [secret.fact, ...secret.literals]))]
-        .filter(Boolean).sort((a, b) => b.length - a.length);
+    const secrets = Array.isArray(state?.secrets) ? state.secrets : [];
+    const terms = [...new Set(secrets.flatMap(secret => [secret?.fact, ...(Array.isArray(secret?.literals) ? secret.literals : [])]))]
+        .filter(term => typeof term === 'string' && term.trim()).sort((a, b) => b.length - a.length);
     if (!terms.length) return null;
     const fragments = terms.map(term => term.trim().split(/\s+/u).map(part =>
         escapeRegex(part).replace(/[её]/giu, '[её]')).join('\\s+'));
     const pattern = new RegExp(fragments.join('|'), 'giu');
     return text => typeof text === 'string' ? text.replace(pattern, () => MASK) : text;
+}
+
+// Short UI excerpts can contain Markdown, inline colour tags or invisible
+// joiners in the middle of a literal. Check both raw and visible forms before
+// looking up a translation or recommending an action from that evidence.
+export function publicText(state) {
+    const redact = secretRedactor(state);
+    if (!redact) return () => true;
+    return value => {
+        if (typeof value !== 'string') return true;
+        if (redact(value) !== value) return false;
+        const plain = visibleText(value).normalize('NFKC').replace(/[*_~\x60\u200B-\u200F\uFEFF]/gu,'');
+        return value === plain || redact(plain) === plain;
+    };
 }
 
 export function privateKnowledge(state, move) {
@@ -136,7 +153,7 @@ export function privateKnowledge(state, move) {
     const name = [npc.name, ...(npc.aliases || [])].find(value =>
         new RegExp(`^["«“]?\\s*${escapeRegex(value)},`, 'iu').test(text));
     if (!name) return '';
-    const facts = (state.secrets || []).filter(secret => secret.knownBy.includes(key)).slice(-3);
+    const facts = (state.secrets || []).filter(secret => secret.knownBy?.includes(key)).slice(-3);
     return facts.length ? `PRIVATE KNOWLEDGE FOR ${npc.name} ONLY. Only this NPC may use these facts in the current exchange. If anyone else enters, keep the facts concealed unless a genuine in-story disclosure takes place. Keep this out of public narration unless the NPC chooses to disclose it to the player.\n${facts.map(secret => secret.fact).join('\n')}` : '';
 }
 

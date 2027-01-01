@@ -1,3 +1,4 @@
+import { isAside, recentBeats, prosePrompt } from './game/portrayal.js';
 import { pacePrompt } from './game/tempo.js';
 import { initOoc } from './ooc/index.js';
 /*
@@ -44,11 +45,18 @@ async function beforeGenerate(chat, contextSize, abort, type) {
         if (stop) return;
     }
     const c = ctx();
-    const speech = sceneSpeechConstraint(c.groupId ? null : c.characters?.[c.characterId], type);
+    const ui = c.chat.findLastIndex(m => m.is_user && !m.is_system);
+    const player = c.chat[ui];
+    const speech = isAside(player) ? '' : sceneSpeechConstraint(c.groupId ? null : c.characters?.[c.characterId], type);
     c.setExtensionPrompt('elephant_character_speech', speech, 1 /* IN_CHAT */, 0, false, 0 /* SYSTEM */);
     const settings = c.extensionSettings?.elephant_stage;
     const standalone = settings?.autoPace !== false && !globalThis.ElephantGame?.isActive?.() && ['normal','continue','swipe','regenerate'].includes(type);
-    const pace = standalone ? pacePrompt(null, c.chat.findLast(m => m.is_user)?.mes || '', settings?.paceStyle) : '';
+    let pace = '';
+    if (standalone && !isAside(player)) {
+        const end = ['swipe','regenerate'].includes(type) ? ui : c.chat.length;
+        const signals = recentBeats(c.chat, end);
+        pace = [pacePrompt(null, player?.mes || '', settings?.paceStyle, false, signals), prosePrompt(signals)].filter(Boolean).join('\n');
+    }
     c.setExtensionPrompt('elephant_auto_pace', pace, 1, 0, false, 0);
     await directorBeforeGenerate(chat, contextSize, guard, type);
     await gameBeforeGenerate(chat, contextSize, guard, type);

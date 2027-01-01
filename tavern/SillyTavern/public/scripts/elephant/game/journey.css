@@ -1,0 +1,550 @@
+/* Route view. Light comes from the same clock as the scene. The base colors
+   stay legible in quiet mode and in a desktop theme without a stage. */
+.eg-atlas {
+    --route-ink: #ffcd9d;
+    --route-hot: #ffaccb;
+    --route-ambient: color-mix(in srgb,var(--et-airlight,#b09cef) 15%,transparent);
+    --route-glow: color-mix(in srgb,var(--et-sunlight,#ffcaaa) 12%,transparent);
+    --route-line: #aea5c7;
+    --route-bg: #171622;
+    min-width: 0;
+}
+.eg-atlas .eg-map-tools:first-child { margin-top: 0; }
+.eg-atlas .eg-map-tools [data-map="here"] {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    border-radius: 12px;
+}
+.eg-atlas .eg-map-tools select {
+    border-color: #ffffff19;
+    border-radius: 12px;
+    padding-inline: 12px;
+    background: #ffffff07;
+}
+.eg-atlas .eg-needle { transform-origin: 12px 12px; color: var(--route-hot); }
+.eg-atlas[data-motion=true] .eg-needle { transition: transform .48s cubic-bezier(.33,.9,.29,1.3); }
+.eg-atlas .eg-map-view {
+    height: clamp(200px, 36dvh, 430px);
+    display: flex;
+    border: 1px solid #ffffff15;
+    background:
+        radial-gradient(#cebeef27 .8px, transparent 1px) center / 15px 15px,
+        radial-gradient(ellipse at 87% 90%, var(--route-ambient), transparent 70%),
+        radial-gradient(ellipse at 0 0, var(--route-glow), transparent 68%),
+        var(--route-bg);
+    box-shadow: inset 0 0 22px #08071846;
+    scrollbar-width: thin;
+    scrollbar-color: #e5d7ff32 transparent;
+    border-radius: 18px;
+}
+.eg-atlas .eg-map-size { flex: none; margin: auto; }
+.eg-atlas .eg-map-node {
+    text-shadow: none;
+    color: #edeaf9;
+    background: linear-gradient(168deg, #343143, #292735);
+    border-color: #68637d;
+    border-radius: 15px;
+    box-shadow: 0 3px #211d2b, 0 6px 12px #08051252, inset 0 1px #ffffff12;
+    padding: 3px 6px;
+    cursor: pointer;
+}
+.eg-atlas .eg-map-node span { font-size: 13.5px; font-weight: 550; line-height: 1.24; }
+.eg-atlas .eg-map-node.eg-route {
+    background: linear-gradient(163deg, #523e40, #332934);
+    border-color: #dfab83;
+}
+.eg-atlas .eg-map-node[data-current=true] {
+    border-width: 1px;
+    background: linear-gradient(145deg, #554144, #3c3037);
+    box-shadow: 0 0 0 3px #edbd8d25, inset 0 1px #fff3, 0 4px #251d2b;
+}
+.eg-atlas .eg-map-node[data-current=true] small {
+    display: flex;
+    height: 16px;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 11px;
+}
+.eg-atlas .eg-map-node small::before {
+    content: "";
+    border-radius: 50%;
+    width: 6px;
+    height: 6px;
+    background: currentColor;
+    box-shadow: 0 0 6px currentColor;
+}
+.eg-atlas .eg-map-node[aria-pressed=true]:not(:focus-visible) { outline: none; }
+.eg-atlas .eg-map-node[aria-pressed=true][data-current=false] {
+    border-color: #ffbbda;
+    color: #fff3f9;
+    background: linear-gradient(158deg, #854662, #5b3652);
+    box-shadow: 0 0 0 4px #ed8fb62b, 0 3px #371831, 0 5px 16px #f097ad29, inset 0 1px #fff2;
+}
+.eg-atlas .eg-map-node:active { transform: translateY(2px); }
+.eg-atlas .eg-map-plane svg { overflow: visible; }
+.eg-atlas .eg-map-plane polyline { stroke: var(--route-line); stroke-opacity: .59; stroke-linejoin: round; }
+.eg-atlas .eg-map-plane polyline.eg-route { stroke: var(--route-ink); stroke-width: 3; stroke-opacity: 1; }
+.eg-atlas .eg-map-scale {
+    display: grid;
+    grid-template-columns: 48px minmax(0, auto) 48px;
+    gap: 6px;
+    margin: 4px 0 6px;
+}
+.eg-atlas .eg-map-scale button {
+    background: transparent;
+    border: none;
+    color: #ddd6ed;
+    font-size: 20px;
+    min-height: 44px;
+}
+.eg-atlas .eg-map-scale [data-map=fit] { font-size: 13px; font-variant-numeric: tabular-nums; }
+.eg-atlas .eg-map-scale button:active { background: #ffffff11; }
+.eg-atlas .eg-stop-head { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
+.eg-atlas .eg-stop-head b { font-size: 17px; line-height: 1.25; }
+.eg-atlas .eg-stop-head small { flex: none; margin: 0; font-size: 12px; }
+.eg-atlas .eg-route-steps { font-size: 14px; color: #e1dbea; margin: 3px 0; }
+.eg-atlas .eg-map-detail small.eg-route-eta { font-size: 14px; color: var(--route-ink); font-variant-numeric: tabular-nums; }
+.eg-atlas .eg-map-detail .eg-route-go {
+    display: block;
+    margin: 12px 0 0;
+    min-height: 48px;
+    border-radius: 14px;
+    font: inherit;
+    font-weight: 650;
+    color: #2a1d26;
+    background: linear-gradient(115deg,#fac493,#ffb2cc);
+}
+.eg-atlas .eg-map-detail .eg-route-hint { font-size: 12px; margin: 6px 0 12px; text-align: center; }
+.eg-atlas .eg-map-detail button[data-exit] { min-height: 44px; border-radius: 12px; background: #ffffff0a; }
+.eg-atlas [data-map=here] svg { color: var(--route-hot); }
+@media (prefers-reduced-motion:no-preference) {
+    .eg-atlas[data-motion=true] .eg-map-node { transition: border-color .25s, box-shadow .25s, transform .2s; }
+    .eg-atlas[data-motion=true] polyline.eg-route { animation: eg-road .75s linear 3; }
+    .eg-atlas[data-motion=true] polyline.eg-route.eg-reverse { animation-direction: reverse; }
+    .eg-atlas[data-motion=true] .eg-map-node[aria-pressed=true][data-current=false] { animation: eg-pin .45s cubic-bezier(.12,.7,.39,1); }
+}
+@keyframes eg-road {
+    from { stroke-dasharray: 8 4; stroke-dashoffset: 24; }
+    to { stroke-dasharray: 8 4; stroke-dashoffset: 0; }
+}
+@keyframes eg-pin {
+    0% { transform: translateY(0); }
+    42% { transform: translateY(-4px); }
+    100% { transform: translateY(0); }
+}
+
+.eg-atlas .eg-map-plane polyline.eg-route:not(.eg-reverse) { marker-start: none; }
+.eg-atlas .eg-map-plane polyline.eg-route.eg-reverse { marker-end: none; }
+
+/* Compact, independent tap targets. Let long currencies elide before the clock. */
+#eg-hud button:is(.eg-time,.eg-loc,.eg-money,.eg-harm) {
+    border: 0;
+    font: inherit;
+    color: inherit;
+    background: none;
+    appearance: none;
+    text-align: left;
+    white-space: nowrap;
+    padding: 0;
+    cursor: pointer;
+    border-radius: 9px;
+    min-height: 36px;
+    -webkit-tap-highlight-color: transparent;
+}
+body.et-shell #eg-hud { padding-block: 0; }
+#eg-hud .eg-sky { gap: 9px; }
+#eg-hud .eg-time {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+}
+#eg-hud .eg-weather { display: grid; place-items: center; width: 18px; font-size: 15px; }
+#eg-hud .eg-weather svg { width: 19px; height: 19px; color: var(--sky-accent); }
+[data-light=day] { --sky-accent: #ffd298; }
+[data-light=night] { --sky-accent: #bab7ff; }
+[data-light=dawn] { --sky-accent: #ffc0ba; }
+[data-light=dusk] { --sky-accent: #ffaf8e; }
+#eg-hud .eg-loc { flex: 1 1 50%; min-width: 24px; }
+#eg-hud .eg-loc[data-map-ready=true]::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin: 0 7px 0 2px;
+    border: 2px solid var(--et-rose,#ffb6ce);
+    border-radius: 50% 50% 50% 0;
+    transform: translateY(-2px) rotate(-45deg);
+    box-sizing: content-box;
+}
+#eg-hud .eg-money { min-width: 36px; max-width: 26%; justify-content: flex-end; }
+#eg-hud .eg-harm { flex: none; min-width: 44px; }
+#eg-hud button:focus-visible { outline: 2px solid var(--et-rose,#ffb6ce); outline-offset: -2px; }
+#eg-hud button:is(.eg-time,.eg-loc,.eg-money,.eg-harm):active { background: #ffffff10; }
+#eg-hud .eg-hud-stats { margin-top: -1px; }
+#eg-hud .eg-hud-stats .eg-play-open {
+    order: 4;
+    margin-left: auto;
+    border-radius: 13px;
+    flex-shrink: 0;
+}
+#eg-hud .eg-play-open[data-live=true] {
+    color: var(--et-rose,#ffb6ce);
+}
+body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: none; }
+#eg-hud .eg-play-open[data-live=true]::after {
+    content: "В сцене";
+    padding-left: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--et-rose,#ffb6ce);
+}
+#eg-hud .eg-play-open[data-live=true] {
+    background: radial-gradient(ellipse at center,#ffa3ce1c,transparent 72%);
+    padding-inline: 8px;
+}
+#eg-hud .eg-clocks:not(:empty) ~ .eg-spacer { display: none; }
+#eg-hud:has(.eg-clocks:not(:empty)) .eg-play-open::after { display:none; }
+#eg-hud button :is(i,svg) { pointer-events:none; }
+
+#chat .mes .eg-checkpoint {
+    position: relative;
+    display: flex;
+    isolation: isolate;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 6px 1px 9px;
+    color: #edeaf9;
+    font: 500 13px/1.35 var(--et-interface-font,system-ui);
+    text-shadow: 0 1px 3px #10101e;
+    user-select: none;
+    pointer-events: none;
+}
+#chat .mes .eg-checkpoint::after, #chat .mes .eg-checkpoint::before {
+    content: "";
+    flex: 1 1 12px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--sky-accent));
+    opacity: .6;
+    transform-origin: right center;
+}
+#chat .mes .eg-checkpoint::after { background: linear-gradient(-90deg, transparent, var(--sky-accent)); transform-origin: left center; }
+#chat .mes .eg-checkpoint svg, .eg-waypoint svg { flex: none; color: var(--sky-accent); }
+#chat .mes .eg-checkpoint strong { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#chat .mes .eg-checkpoint time { color: var(--sky-accent); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12.5px; }
+#chat .mes:has(.mes_edit_textarea) .eg-checkpoint { display: none; }
+#eg-state .eg2-jseg .eg-seg-btn { padding: 9px 4px; min-height: 44px; font-size: 14px; }
+.eg-waypoints { padding: 0 0 10px; }
+.eg-waypoints .eg-waypoint {
+    position: relative;
+    display: grid;
+    grid-template-columns: 24px minmax(0,1fr) 12px;
+    width: 100%;
+    gap: 10px;
+    padding: 11px 6px 15px;
+    border: none;
+    background: none;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+}
+.eg-waypoints .eg-waypoint:active { background: #ffffff0b; border-radius: 12px; }
+.eg-waypoints .eg-waypoint:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: 37px;
+    left: 16px;
+    bottom: -5px;
+    width: 1px;
+    background: linear-gradient(var(--sky-accent), #aca6c34c);
+    opacity: .5;
+}
+.eg-waypoint span { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.eg-waypoint i { align-self: center; opacity: .5; font-size: 12px; }
+.eg-waypoint time { color: var(--sky-accent); font-size: 13px; font-variant-numeric: tabular-nums; }
+.eg-waypoint strong { font-weight: 600; font-size: 15px; line-height: 1.4; }
+.eg-waypoint small { font-size: 14px; line-height: 1.45; color: #c4bfd2; }
+#eg-state [data-diagnostics] { margin-top: 16px; }
+@media (max-width: 360px) {
+    #eg-state .eg2-jseg .eg-seg-btn { padding-inline: 2px; font-size: 12px; }
+    #eg-hud .eg-sky { gap: 6px; font-size: 12px; }
+    #eg-hud .eg-loc[data-map-ready=true]::before { display:none; }
+}
+@media (prefers-reduced-motion:no-preference) {
+    #chat .mes .eg-checkpoint.eg-appear::before,
+    #chat .mes .eg-checkpoint.eg-appear::after { animation: eg-horizon .65s ease both; }
+    #chat .mes .eg-checkpoint.eg-appear svg { animation: eg-daybreak 1.25s cubic-bezier(.15,.83,.3,1) both; }
+    #chat .mes .eg-checkpoint.eg-appear :is(time,strong) { animation: eg-daybreak .58s cubic-bezier(.15,.83,.3,1) both; }
+}
+@keyframes eg-horizon { from { transform:scaleX(0); } }
+@keyframes eg-daybreak { from { opacity:0; transform:translateY(7px); } }
+
+.eg-atlas .eg-map-events[hidden], .eg-atlas .eg-map-events button[hidden] { display:none; }
+.eg-atlas .eg-map-detail small.eg-arrival-margin { color:#fbd8e8; font-size:14px; }
+.eg-atlas .eg-map-detail small { color:#c0bbd0; }
+
+.eg-scene-watch {
+    display:block;
+    width:46px;
+    height:46px;
+    color:var(--sky-accent);
+    flex:none;
+    border-radius:50%;
+    background:
+        radial-gradient(ellipse at 30% 10%,#ffffff27,transparent 58%),
+        linear-gradient(160deg,#333043,#191724);
+    box-shadow:inset 0 1px #fffa, inset 0 -2px #0f0d17, 0 3px 4px #0f0d1780;
+}
+.eg-scene-watch svg { width:100%; height:100%; }
+dialog.eg-play header:has(.eg-scene-watch) {
+    gap:12px;
+    padding:13px 10px 13px 16px;
+    background:radial-gradient(ellipse at left top,#3c3048,transparent 75%),#1c1a26;
+}
+dialog.eg-play header strong { min-width:0; }
+.eg-play header time {
+    display:block;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    color:#cec8de;
+    font-size:13px;
+    line-height:1.55;
+    font-weight:450;
+    font-variant-numeric:tabular-nums;
+}
+dialog.eg-play nav button {
+    display:flex;
+    align-items:center;
+    gap:8px;
+    padding:8px 2px;
+    color:#d5cfe3;
+}
+.eg-play nav .eg-glyph { color:var(--et-iris,#bfaaff); width:18px; height:18px; }
+dialog.eg-play section button[data-choice=meeting] {
+    display:flex;
+    align-items:center;
+    gap:10px;
+    background:linear-gradient(115deg,#49353c,#382e40);
+    color:#ffe2c4;
+}
+dialog.eg-play section button[data-choice=meeting]:active { background:#56374a; }
+dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inset 0 1px #ffffff08; }
+@media (max-width:340px) {
+    dialog.eg-play nav button { font-size:13px; gap:5px; }
+    dialog.eg-play nav .eg-glyph { height:16px; width:16px; }
+}
+@media (max-height:430px) {
+    dialog.eg-play header:has(.eg-scene-watch) { padding-block:5px; }
+    .eg-scene-watch { width:35px; height:35px; }
+}
+
+/* Always expose the first and last destinations. The sheet has seven tabs
+   on a full campaign. Keep every target at least 44px wide. */
+@media (max-width: 364px) {
+    #eg-state .eg-tabs { padding-inline: 4px; gap: 0; }
+    #eg-state .eg-tab { padding-inline: 0; font-size: clamp(11px,3.38vw,12px); letter-spacing:-.15px; }
+}
+#eg-hud .eg-hud-stats .eg-stress { flex:none; }
+#eg-hud .eg-hud-clock .eg-clock-track { flex:none; }
+@media (max-width: 380px) {
+    #eg-hud .eg-clocks .eg-hud-clock + .eg-hud-clock { display:none; }
+    #eg-hud .eg-hud-stats .eg-stress { padding-inline:1px; }
+    #eg-hud .eg-clocks .eg-hud-clock { max-width:100%; margin-right:0; }
+}
+@media (max-height: 800px) {
+    .eg-atlas .eg-map-view { height:clamp(136px,calc(88dvh - 383px - var(--et-safe-bottom,0px)),34dvh); }
+    .eg-atlas .eg-map-scale { margin: 0; }
+    .eg-atlas .eg-map-detail small { margin-top:4px; }
+    .eg-atlas .eg-map-detail .eg-route-go { margin-top:7px; }
+    .eg-atlas .eg-route-steps { line-height:1.38; }
+}
+@media (max-height: 650px) {
+    #eg-state:has(.eg-atlas) { max-height:94dvh; }
+    #eg-state .eg-tabs { padding-block:0 4px; }
+    #eg-state .eg-tab { gap:3px; padding-block:4px; }
+    #eg-state .eg-grip { height:16px; }
+}
+@media (max-height: 510px) and (min-width: 530px) {
+    #eg-state .eg-sheet-body:has(.eg-atlas) { padding:8px 12px 12px; }
+    .eg-atlas {
+        display:grid;
+        grid-template-columns: minmax(0,1.15fr) minmax(0,1fr);
+        column-gap:14px;
+        align-items:start;
+    }
+    .eg-atlas > * { grid-column:1; min-width:0; }
+    .eg-atlas .eg-map-view { height:clamp(112px,calc(94dvh - 185px - var(--et-safe-bottom,0px)),270px); }
+    .eg-atlas .eg-map-detail { grid-column:2; grid-row:1 / span 6; }
+    .eg-atlas .eg-map-detail .eg-route-go { padding-inline:6px; }
+}
+
+
+/* Only a known obstruction and a genuinely connected bypass produce a fork. */
+.eg-atlas .eg-itineraries {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    background:#100f18;
+    padding:3px;
+    border-radius:14px;
+    gap:2px;
+    margin:5px 0;
+}
+.eg-atlas .eg-itineraries button {
+    margin:0;
+    min-height:44px;
+    padding:5px 2px;
+    font:600 13px/1.3 var(--et-interface-font,system-ui);
+    background:none;
+    color:#ccc6db;
+    font-variant-numeric:tabular-nums;
+    border-radius:12px;
+    border-color:transparent;
+}
+.eg-atlas .eg-itineraries button[aria-pressed=true] {
+    color:#ffe2cc;
+    border-color:#ffcd9d4d;
+    background:linear-gradient(140deg,#533d40,#382836);
+}
+.eg-atlas .eg-warning { color:#e7ddec; font-size:14px; padding:0 0 5px; }
+.eg-atlas .eg-warning summary { color:#ffbdaf; padding:8px 0; cursor:pointer; font-weight:550; }
+.eg-atlas:has(.eg-itineraries) .eg-map-view { height:clamp(152px,calc(85dvh - 477px),340px); }
+@media (max-height:510px) and (min-width:530px) {
+    .eg-atlas:has(.eg-itineraries) .eg-map-view { height:clamp(112px,calc(94dvh - 185px),270px); }
+}
+
+
+/* At overview scale reduce the graph to stops. Painting hundreds of
+   subpixel labels and box shadows was costly and made routes hard to see. */
+#eg-state .eg-overview .eg-map-node {
+    display:grid;
+    place-items:center;
+    padding:0;
+    border:none;
+    background:none;
+    box-shadow:none;
+    outline:none;
+    animation:none;
+    transition:none;
+}
+#eg-state .eg-overview .eg-map-node > * { display:none; }
+#eg-state .eg-overview .eg-map-node::before {
+    content:"";
+    width:42px;
+    height:42px;
+    border-radius:50%;
+    background:#9d93b3;
+}
+#eg-state .eg-overview polyline { stroke-width:9; stroke-opacity:.7; marker-start:none; marker-end:none; }
+#eg-state .eg-overview .eg-map-node.eg-route::before { background:var(--route-ink); }
+#eg-state .eg-overview polyline.eg-route { stroke-width:16; animation:none; }
+#eg-state .eg-overview .eg-map-node:is([aria-pressed=true],[data-current=true])::before {
+    width:64px;
+    height:64px;
+    background:var(--route-hot);
+    box-shadow:0 0 0 10px #662949,0 0 0 15px var(--route-hot);
+}
+#eg-state .eg-overview .eg-map-node[data-current=true]::before {
+    border-radius:8px;
+    transform:rotate(45deg);
+    background:#fff0d6;
+    box-shadow:0 0 0 8px #553623,0 0 0 14px var(--route-ink);
+}
+@media (max-height: 705px) {
+    .eg-atlas .eg-map-detail:has(.eg-itineraries) .eg-stop-head,
+    .eg-atlas .eg-map-detail:has(.eg-itineraries,.eg-warning):has(.eg-arrival-margin) small.eg-route-eta { display:none; }
+    .eg-atlas .eg-itineraries { margin: 0 0 4px; padding: 2px; }
+    .eg-atlas .eg-warning summary { padding:5px 0; }
+    .eg-atlas .eg-warning { padding:0; }
+}
+@media (max-height: 650px) and (max-width:529px) {
+    .eg-atlas:has(.eg-itineraries) .eg-map-view { height:clamp(124px,22dvh,152px); }
+}
+@media (max-height: 440px) and (min-width:530px) {
+    .eg-atlas .eg-map-detail:has(.eg-itineraries) .eg-route-steps { font-size:13px; }
+}
+
+
+/* Carry the scene's lighting through the player's sheet and its progress ring. */
+#eg-state .eg-dossier {
+    background:
+        radial-gradient(ellipse at 2% 5%,color-mix(in srgb,var(--et-sunlight,#ed91b4) 19%,transparent),transparent 72%),
+        radial-gradient(ellipse at 96% 80%,color-mix(in srgb,var(--et-airlight,#ad8de5) 12%,transparent),transparent 70%),
+        #211d2b;
+    box-shadow:inset 0 1px #ffffff0f,0 6px 12px #0807182a;
+}
+#eg-state .eg-dossier .eg2-ring {
+    background:
+        radial-gradient(closest-side,#292632 72%,#15131f 80%,transparent 82%),
+        conic-gradient(#ffc197 0%,#ffb3d1 calc(1% * var(--p)),transparent 0),
+        repeating-conic-gradient(#ffffff25 0deg 7deg,transparent 7deg 10deg);
+    box-shadow:0 0 0 3px #100f194d,0 3px 4px #0f0d1770;
+    font-variant-numeric:tabular-nums;
+}
+#eg-state .eg2-ring small { color:#ccc4d9; font-size:11px; }
+#eg-state .eg2-stat b { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#eg-state .eg2-stat > span { overflow-wrap:anywhere; }
+#eg-state .eg2-fbtn small { color:#c0bbce; opacity:1; font-size:12px; }
+#eg-state details.eg-compact > summary,
+#eg-state .eg-detail > summary {
+    position:relative;
+    display:block;
+    padding-right:29px;
+    list-style:none;
+    cursor:pointer;
+}
+#eg-state :is(.eg-compact,.eg-detail) > summary::-webkit-details-marker { display:none; }
+#eg-state :is(.eg-compact,.eg-detail) > summary::after {
+    content:"";
+    position:absolute;
+    top:calc(50% - 5px);
+    right:9px;
+    width:7px;
+    height:7px;
+    border:solid currentColor;
+    border-width:0 1.5px 1.5px 0;
+    transform:rotate(45deg);
+    opacity:.8;
+}
+#eg-state :is(.eg-compact,.eg-detail)[open] > summary::after {
+    transform:translateY(3px) rotate(225deg);
+}
+#eg-state .eg2-empty {
+    padding:24px 12px;
+    border:0;
+    color:#ccc6dd;
+    gap:6px;
+}
+#eg-state .eg2-empty svg { width:32px; height:32px; color:var(--et-rose,#ffb6ce); }
+#eg-state .eg2-empty b { font-size:16px; }
+#eg-state .eg2-empty small { font-size:14px; }
+.eg-promise {
+    display:flex;
+    align-items:center;
+    width:100%;
+    margin:10px 0;
+    gap:13px;
+    padding:14px;
+    border:1px solid #ffc8a32e;
+    background:linear-gradient(130deg,#45313b,#24202f);
+    border-radius:17px;
+    color:#f9f4fd;
+    text-align:left;
+    font:inherit;
+}
+.eg-promise span { display:grid; gap:4px; flex:1; min-width:0; overflow-wrap:anywhere; }
+.eg-promise time { font-size:13px; font-variant-numeric:tabular-nums; color:#ffcfb3; }
+.eg-promise b { font-size:15px; font-weight:550; }
+.eg-promise svg { color:#ffc7a6; flex:none; width:24px; height:24px; }
+.eg-promise svg:last-child { color:#e4bed2; width:19px; height:19px; }
+button.eg-promise:active { background:#463039; }
