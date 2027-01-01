@@ -1,35 +1,34 @@
-/* Only a few words per turn. Hue and a soft edge remain after the
-   motion settles, including in history and with reduced motion. */
-#chat .mes.et-separated [data-beat=stammer] { --tone:#d6b7ff }
-#chat .mes.et-separated [data-beat=chime] { --tone:#ffce85 }
+/* Reserve colour for the few words selected by the director. Only an
+   active animation gets a glow, so older lines stay readable. */
+#chat .mes.et-separated [data-beat=stammer] { --tone:#b5adc9 }
+#chat .mes.et-separated [data-beat=chime] { --tone:#e3ba86 }
 span.et-focus[data-voice] {
-    --ink:#ffda99;
+    --ink:var(--et-highlight,#e4b98e);
     --lift:et-word-lift;
     --speed:1.55s;
     --step:38ms;
 }
-span.et-focus[data-voice=fear]     { --ink:#d7baff; --lift:et-word-tremble; --step:19ms }
-span.et-focus[data-voice=stammer]  { --ink:#ddbefa; --lift:et-word-stumble; --step:48ms }
-span.et-focus[data-voice=shout]    { --ink:#ffac98; --lift:et-word-strike; --speed:1.05s; --step:24ms }
-span.et-focus[data-voice=whisper]  { --ink:#b8d5fa; --lift:et-word-breath; --speed:1.85s }
-span.et-focus[data-voice=thought]  { --ink:#dcc3ff; --lift:et-word-float }
-span.et-focus[data-voice=hypnosis] { --ink:#e0b0ff; --lift:et-word-spiral; --speed:1.85s }
-span.et-focus[data-voice=chime]    { --ink:#ffda91; --lift:et-word-ring }
-span.et-focus[data-voice=signal]   { --ink:#91e4ff; --lift:et-word-tune; --step:18ms }
-span.et-focus[data-voice=cold]     { --ink:#aee4ff; --lift:et-word-frost }
-span.et-focus[data-voice=warm]     { --ink:#ffb9cf }
-span.et-focus[data-voice=memory]   { --ink:#ffd6ae; --lift:et-word-breath }
+span.et-focus[data-voice=fear]     { --ink:#c6c5e0; --lift:et-word-tremble; --step:19ms }
+span.et-focus[data-voice=stammer]  { --ink:#d0c4d6; --lift:et-word-stumble; --step:48ms }
+span.et-focus[data-voice=shout]    { --ink:#edb0a1; --lift:et-word-strike; --speed:1.05s; --step:24ms }
+span.et-focus[data-voice=whisper]  { --ink:#b9d1e4; --lift:et-word-breath; --speed:1.85s }
+span.et-focus[data-voice=thought]  { --ink:#c7c9da; --lift:et-word-float }
+span.et-focus[data-voice=hypnosis] { --ink:#d3badf; --lift:et-word-spiral; --speed:1.85s }
+span.et-focus[data-voice=chime]    { --ink:#e6c691; --lift:et-word-ring }
+span.et-focus[data-voice=signal]   { --ink:#add8e0; --lift:et-word-tune; --step:18ms }
+span.et-focus[data-voice=cold]     { --ink:#b5d7e6; --lift:et-word-frost }
+span.et-focus[data-voice=warm]     { --ink:#e8b6b2 }
+span.et-focus[data-voice=memory]   { --ink:#dfc5a6; --lift:et-word-breath }
 
 #chat .mes.et-separated span.et-focus[data-voice], .et-live-beat span.et-focus[data-voice] {
     color:var(--ink);
-    text-shadow:0 0 .58em color-mix(in srgb,var(--ink) 44%,transparent);
+    text-shadow:none;
     font-weight:600;
     overflow-wrap:anywhere;
     animation:none;
 }
 #chat .mes.et-separated span.et-focus[data-voice=whisper] {font-weight:500; font-style:italic}
 #chat .mes.et-separated span.et-focus[data-voice=shout] {font-weight:750}
-#chat .mes.et-separated span.et-focus[data-voice=signal] {text-shadow:1px 0 #f581ac7a,-1px 0 #56eaff7a}
 /* Don't shake or scale an entire paragraph when the voice is concentrated
    on a word. Avoid the paragraph's secondary animation and doubled motion. */
 #chat .et-separated .et-live-beat.et-word-accent > p {animation:none}
@@ -50,7 +49,7 @@ span.et-focus[data-voice=memory]   { --ink:#ffd6ae; --lift:et-word-breath }
 }
 
 @keyframes et-word-sheen {
-    28% { color:#fff; text-shadow:0 0 .26em var(--ink),0 0 .86em var(--ink) }
+    28% { color:#f8f6f3; text-shadow:0 0 .5em color-mix(in srgb,var(--ink) 62%,transparent) }
 }
 @keyframes et-word-tremble {
     7%,22%,38%,53%,69% { transform:perspective(5em) translate3d(-.055em,.065em,.12em) rotateZ(-5deg) }
@@ -77,8 +76,8 @@ span.et-focus[data-voice=memory]   { --ink:#ffd6ae; --lift:et-word-breath }
     50% { transform:perspective(6em) translate3d(0,.075em,-.12em) }
 }
 @keyframes et-word-spiral {
-    18%,63% { transform:perspective(5em) translate3d(.035em,-.16em,.38em) rotateY(-28deg); text-shadow:0 .12em .22em #a859ff }
-    39%,82% { transform:perspective(5em) translate3d(-.04em,.12em,-.3em) rotateY(24deg); color:#c798ff }
+    18%,63% { transform:perspective(5em) translate3d(.035em,-.16em,.38em) rotateY(-28deg); text-shadow:0 .12em .22em #a880c4 }
+    39%,82% { transform:perspective(5em) translate3d(-.04em,.12em,-.3em) rotateY(24deg); color:#ceadd9 }
 }
 @keyframes et-word-ring {
     12%,42% { transform:perspective(5em) translateZ(.4em) rotateZ(-11deg); text-shadow:0 0 .4em #ffad37 }

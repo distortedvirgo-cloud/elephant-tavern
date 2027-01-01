@@ -694,7 +694,8 @@ export function setEcon(s, meal, day) {
 export const incomeCap = (s) => (s.econ ? s.econ.day * 30 : Math.max(500, (s.money || 0) * 3));
 
 export const MONEY_KINDS = {
-    payment: { ru: 'Оплата', sign: 1, icon: '🤝' }, reward: { ru: 'Награда', sign: 1, icon: '🏅' }, found: { ru: 'Находка', sign: 1, icon: '🔎' },
+    // Payments and gifts go both ways. A zero sign keeps the amount signed from the player's perspective.
+    payment: { ru: 'Оплата', sign: 0, icon: '🤝' }, reward: { ru: 'Награда', sign: 1, icon: '🏅' }, found: { ru: 'Находка', sign: 1, icon: '🔎' },
     loot: { ru: 'Добыча', sign: 1, icon: '🗡' }, wage: { ru: 'Заработок', sign: 1, icon: '⚒' }, sale: { ru: 'Продажа', sign: 1, icon: '⚖' },
     gift: { ru: 'Подарок', sign: 0, icon: '🎁' }, purchase: { ru: 'Покупка', sign: -1, icon: '🛒' }, fee: { ru: 'Плата', sign: -1, icon: '🧾' },
     loss: { ru: 'Потеря', sign: -1, icon: '💸' }, theft: { ru: 'Кража', sign: -1, icon: '🕳' },

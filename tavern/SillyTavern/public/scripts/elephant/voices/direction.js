@@ -1,3 +1,4 @@
+import { lineHints } from './delivery.js';
 import { visibleText } from '../stage/visible.js';
 import { sceneObjects } from './objects.js';
 import { hashText } from '../memory/translate.js';
@@ -6,9 +7,15 @@ import { render } from '../game/prompts.js';
 // The ordinal is presentation metadata, never part of stored chat or proof quotes.
 export function numberedLines(source, limit = 9000) {
     let count = 0;
-    const visible = visibleText(source.replace(/<br\s*\/?>/gi,'\n').replace(/([^\s])(?=<!--\s*actor\b)/gi,'$1\n'));
+    const visible = visibleText(source.replace(/<br\s*\/?>/gi,'\n').replace(/([^\s])[^\S\n]*?(?=<!--\s*actor\b)/gi,'$1\n'));
     const numbered = visible.split(/\r?\n/).map(line => !line.trim() || /^\s*\[\s*🕐/u.test(line) ? line : '[' + (++count) + '] ' + line).join('\n');
     return count <= 60 && numbered.length <= limit ? numbered : visible;
+}
+
+export function castHints(source, settings) {
+    if (settings?.separateVoices === false) return '';
+    const hints = lineHints(source);
+    return hints.length ? '\n' + render('cast_hints', { hints:JSON.stringify(hints) }) : '';
 }
 
 export function directionPrompt(settings) {

@@ -24,7 +24,7 @@ pre { white-space: pre-wrap !important; }
 
 const COMPACT_STYLE = `
 html { color-scheme: dark; }
-body { background: #211f23; color: #f0ece5; font: 14px/1.35 system-ui, sans-serif; }
+body { background: #191b1e; color: #e1e2e3; font: 14px/1.35 system-ui, sans-serif; }
 main {
     height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto;
     gap: 8px; padding: 10px;
@@ -36,8 +36,8 @@ nav { display: grid; gap: 5px; }
 nav[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 nav[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 button, summary {
-    min-height: 44px; padding: 5px 7px; background: #332e33; color: inherit;
-    border: 1px solid #5d5156; border-radius: 8px; font: inherit;
+    min-height: 44px; padding: 5px 7px; background: #26292c; color: inherit;
+    border: 1px solid #41454a; border-radius: 8px; font: inherit;
     text-align: start; cursor: pointer;
 }
 nav[data-columns="3"] button { font-size: 12px; }

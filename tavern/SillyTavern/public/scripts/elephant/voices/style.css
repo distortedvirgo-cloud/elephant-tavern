@@ -1,45 +1,83 @@
 /* Each answer retains the native reasoning, editing and swipe controls. */
 #chat .mes.et-separated .mes_block {
     background: transparent; box-shadow:none; border-color:transparent;
-    padding: 2px 0 6px !important; min-width:0;
+    padding: 1px 0 3px !important; min-width:0;
 }
 #chat .mes.et-separated .ch_name .name_text { display:none }
 #chat .mes.et-separated .ch_name { padding-inline:10px }
 #chat .mes.et-separated .mes_text { padding:0; overflow-wrap:anywhere; min-width:0 }
+/* Keep the actor hue in one small place. The original voice colour remains
+   available to the speaker registry, translated text and generated art. */
 #chat .mes.et-separated :is(.et-voice,.et-narration) {
-    --voice:var(--et-accent,#ddb5a1);
-    box-sizing:border-box; position:relative; margin:7px 0;
-    padding:10px 14px; line-height:1.55; border-radius:16px;
-    background:rgba(22,21,30,.91); color:#f0edf4;
-    border:1px solid #ffffff15; max-width:100%;
+    --voice:var(--et-action,#e4b98e);
+    --voice-gutter:clamp(10px,3.2vw,14px);
+    box-sizing:border-box; position:relative; margin:5px 0;
+    padding:9px var(--voice-gutter); line-height:1.55; border-radius:12px;
+    background:rgb(31 34 37 / 96%); color:var(--et-surface-text,#e1e2e3);
+    max-width:100%;
 }
 #chat .mes.et-separated .et-voice {
-    border-top-left-radius:5px;
-    background:linear-gradient(112deg,color-mix(in srgb,var(--voice) 8%,transparent),transparent 80%),rgba(22,21,30,.94);
-    box-shadow:inset 2px 0 color-mix(in srgb,var(--voice) 65%,transparent),0 3px 12px #08071828;
+    border-top-left-radius:4px;
 }
 #chat .mes.et-separated .et-narration {
-    background:#101019bf; color:#e4e0ea; padding-block:8px;
-    border-color:transparent; font-size:.96em;
+    background:rgb(19 21 23 / 84%); color:#d5d7d9; padding-block:6px; font-size:.96em;
 }
+#chat .mes.et-separated .et-narration > p > em { color:#c6c9cc; }
 #chat .mes.et-separated :is(.et-voice,.et-narration)>p { margin:0 }
 #chat .mes.et-separated .et-speaker {
-    display:flex; align-items:center; gap:5px; font:700 13px/1.35 var(--et-interface-font,system-ui);
-    letter-spacing:.03em; margin-bottom:5px; color:color-mix(in srgb,var(--voice),white 32%);
+    display:flex; align-items:center; gap:5px;
+    font:650 max(13px,.86em)/1.35 var(--et-interface-font,system-ui);
+    letter-spacing:normal; word-spacing:normal; text-transform:none; margin-bottom:3px;
+    color:var(--et-highlight,#e4b98e);
+    color:color-mix(in srgb,var(--voice) 32%,#e1e2e3);
+}
+/* Bound both extremes for pure black, white or neon colours from cards. */
+@supports (color:oklch(from black clamp(.74,l,.83) min(c,.07) h)) {
+    #chat .mes.et-separated .et-speaker {
+        color:oklch(from color-mix(in srgb,var(--voice) 58%,#d1d4d7) clamp(.74,l,.83) min(c,.07) h);
+    }
 }
 .et-speaker::before { content:attr(data-name); min-width:0; overflow-wrap:anywhere }
 .et-speaker span::before { content:attr(data-icon) }
-#chat .mes.et-separated .et-spoken :is(font[color],q) {color:color-mix(in srgb,var(--voice),white 42%)}
-.et-animated .et-voice[data-status] .et-speaker span:first-child { animation:et-drift 2.4s ease-in-out 2 }
+/* Delivery reads even on older lines and with reduced motion. Leave the
+   card edge, animated words and emphasis of the scene beat to data-beat. */
+#chat .mes.et-separated .et-speaker > .et-delivery-icon {
+    flex:none; min-inline-size:1.15em; text-align:center;
+    font-size:max(12px,.92em); font-style:normal; color:var(--delivery-ink,inherit);
+}
+#chat .et-separated .et-voice[data-delivery=whisper] {
+    --delivery-ink:#bbc7d7; font-style:italic; font-size:.97em; color:#d3d6da;
+}
+#chat .et-separated .et-voice[data-delivery=shout] {
+    --delivery-ink:#e7ad9c; font-weight:650; letter-spacing:.015em;
+}
+#chat .et-separated .et-voice[data-delivery=fear] {
+    --delivery-ink:#c2c2d6; letter-spacing:.025em;
+}
+#chat .et-separated .et-voice[data-delivery=stammer] {
+    --delivery-ink:#cec1b5; word-spacing:.09em;
+}
+#chat .et-separated .et-voice[data-delivery=thought] {
+    --delivery-ink:#c5c6cd; font-style:italic;
+}
+#chat .et-separated .et-voice[data-delivery=signal] {
+    --delivery-ink:#a7c7d2; font-family:ui-monospace,monospace;
+}
+#chat .et-separated .et-voice[data-delivery=cold] {
+    --delivery-ink:#afcadc; letter-spacing:.012em;
+}
+#chat .et-separated .et-voice[data-delivery=warm] {
+    --delivery-ink:#e2b29f; border-top-left-radius:12px;
+}
+#chat .mes.et-separated .et-spoken :is(font[color],q) {color:inherit}
+.et-animated .et-voice[data-status] .et-speaker span:first-child { animation:et-voice-drift 2.4s ease-in-out 2 }
 .et-animated [data-status=hypnosis] .et-speaker span:first-child { animation:et-turn 3s linear 2 }
-.et-animated :is([data-status=paralyzed],[data-status=paralysis]) .et-speaker { text-shadow:0 0 8px #61cdf8 }
+.et-animated :is([data-status=paralyzed],[data-status=paralysis]) .et-speaker { text-shadow:0 0 5px #61cdf84d }
 .et-animated :is([data-status=asleep],[data-status=dream]) .et-speaker { animation:et-glow 2.2s ease-in-out 3 }
 .et-live-beat { animation:et-rise .55s both }
 .et-live-beat[data-beat=shout],.et-live-beat[data-beat=fear] {animation:none}
 .et-live-beat[data-beat=whisper] {animation:et-rise 1.15s ease-out}
-.et-live-beat[data-beat=signal] {animation:et-signal .65s ease-out}
-.et-animated [data-beat=warm] .et-speaker {text-shadow:0 0 10px #ff8e86}
-.et-animated [data-beat=thought] .et-speaker {text-shadow:0 0 10px #bf8dff}
+.et-live-beat[data-beat=signal] {animation:none}
 .et-illustration,.et-scene-art { pointer-events:none; user-select:none; overflow:hidden; color:#ecc397 }
 .et-illustration { contain:content; max-height:110px; margin:0 auto 8px; max-width:350px }
 .et-scene-art {position:fixed; z-index:4050; inset:20vh 0 auto; margin:auto; width:min(100%,600px); max-height:32vh; animation:et-passage 2.15s both}
@@ -48,16 +86,16 @@
 :is(.et-scene-art,.et-illustration) [class^=et-art-] {transform-box:fill-box;transform-origin:center}
 :is(.et-scene-art,.et-live-art) .et-art-spin {animation:et-turn 2s ease-in-out}
 :is(.et-scene-art,.et-live-art) .et-art-pulse {animation:et-glow .95s 2}
-:is(.et-scene-art,.et-live-art) .et-art-float {animation:et-drift 1s 2}
+:is(.et-scene-art,.et-live-art) .et-art-float {animation:et-voice-drift 1s 2}
 :is(.et-scene-art,.et-live-art) path.et-art-draw {stroke-dasharray:1; animation:et-trace 1.3s ease-out}
 :is(.et-scene-art,.et-live-art) .et-art-scan {animation:et-scan 1.8s ease-in-out}
 @keyframes et-scan {from{transform:translateX(-85px)}to{transform:translateX(85px)}}
 @keyframes et-trace {from{stroke-dashoffset:1}}
 @keyframes et-glow {50%{opacity:.5}}
 @keyframes et-turn {to{transform:rotate(360deg)}}
-@keyframes et-drift {50%{transform:translateY(-3px)}}
+@keyframes et-voice-drift {50%{transform:translateY(-3px)}}
 @keyframes et-jolt {20%,60%{transform:translateX(2px)}40%,80%{transform:translateX(-2px)}}
-@keyframes et-signal {30%,60%{text-shadow:2px 0 #f47789,-2px 0 #5fbcf6}}
+@keyframes et-signal {30%,60%{text-shadow:1px 0 #f4778980,-1px 0 #5fbcf680}}
 @keyframes et-rise {from{opacity:.48;transform:translateY(5px)}}
 @keyframes et-passage {0%,100%{opacity:0}25%,65%{opacity:.82}}
 @media(prefers-reduced-motion:reduce){
@@ -68,63 +106,68 @@
 .et-illustration.et-framed>div { flex-direction:column }
 .et-illustration.et-framed svg { max-height:105px }
 #chat .et-illustration .et-line-slot {
-    display:block; min-width:0; color:#f0edf4; background:#1b1924; border-radius:8px;
+    display:block; min-width:0; color:var(--et-surface-text); background:var(--et-surface-night); border-radius:8px;
     padding:8px 10px; overflow-wrap:anywhere; user-select:text;
 }
 #chat .et-illustration .et-line-slot :is(span,div) {display:revert;width:auto}
 
 #chat .mes .mes_text button.et-object {
     display:inline; margin:0; padding:0; background:none; border:none; font:inherit;
-    color:#ffce90; text-decoration:underline dotted; text-underline-offset:.21em;
+    color:var(--et-highlight); text-decoration:underline dotted; text-underline-offset:.21em;
     cursor:pointer; touch-action:manipulation; white-space:normal; overflow-wrap:anywhere;
 }
 #chat .mes_text .et-object-bar { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px }
 #chat .mes .mes_text .et-object-bar button.et-object {
-    border:1px solid #ffc68055; border-radius:12px; background:#251f26; padding:8px 12px; min-height:44px;
+    border:1px solid var(--et-surface-edge); border-radius:10px; background:var(--et-surface-raised);
+    padding:6px 10px; min-height:44px; max-width:100%; box-sizing:border-box;
 }
 dialog.et-object-sheet {
-    box-sizing:border-box; width:min(94vw,420px); max-height:85dvh; overflow:auto;
-    padding:18px; border-radius:22px; background:#1b1922; color:#f6eff5; border:1px solid #ffffff20;
-    box-shadow:0 12px 64px #0008; margin:auto; font:16px/1.35 var(--et-interface-font,system-ui);
+    box-sizing:border-box; width:min(calc(100vw - 24px),420px); max-height:88vh; max-height:88dvh;
+    overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain;
+    padding:clamp(12px,4vw,16px); border-radius:16px;
+    background:var(--et-surface-night); color:var(--et-surface-text);
+    border:1px solid var(--et-surface-edge); box-shadow:0 10px 40px #0006; margin:auto;
+    font:15px/1.45 var(--et-interface-font,system-ui);
 }
-.et-object-sheet::backdrop {background:#080712a6}
-.et-object-sheet strong {display:block; margin:0 4px 16px; font-size:19px; color:#ffcf95; overflow-wrap:anywhere}
+.et-object-sheet::backdrop {background:#08090aa6}
+.et-object-sheet strong {display:block; margin:0 4px 12px; font-size:17px}
 .et-object-sheet button {
-    display:block; width:100%; min-height:46px; background:#ffffff0b; color:inherit; text-align:left;
-    font:inherit; margin-top:7px; padding:11px 12px; border:1px solid #ffffff14; border-radius:13px;
-    cursor:pointer; white-space:normal; overflow-wrap:anywhere;
+    display:block; width:100%; box-sizing:border-box; min-height:44px;
+    background:var(--et-surface-raised); color:inherit; text-align:start;
+    font:inherit; margin-top:5px; padding:8px 10px; border:1px solid var(--et-surface-edge);
+    border-radius:10px; cursor:pointer; white-space:normal; overflow-wrap:anywhere;
 }
-.et-object-sheet button:active {background:#61402b}
-.et-object-sheet button:last-child {color:#bdb9ca; text-align:center; background:none; border:none}
+.et-object-sheet button:active {background:var(--et-surface-selected)}
+.et-object-sheet button:last-child {color:var(--et-surface-muted); text-align:center; background:none; border:none}
 
-/* Keep the expressive treatment after motion ends. Move only the prose. */
-#chat .mes.et-separated [data-beat] {
-    --tone:#edbe78;
-    border-color:color-mix(in srgb,var(--tone) 45%,transparent);
-    background:linear-gradient(112deg,color-mix(in srgb,var(--tone) 15%,transparent),transparent 90%),#16151ef2;
-    box-shadow:inset 3px 0 var(--tone),0 0 15px color-mix(in srgb,var(--tone) 12%,transparent);
+/* A slim cue remains after motion ends. A highlighted word already carries
+   the effect, so it doesn't need a second accent on the whole paragraph. */
+#chat .mes.et-separated [data-beat] { --tone:var(--et-action,#e4b98e); }
+#chat .mes.et-separated [data-beat]:not(.et-word-accent) {
+    box-shadow:inset 2px 0 var(--tone);
+    box-shadow:inset 2px 0 color-mix(in srgb,var(--tone) 64%,transparent);
 }
-#chat .mes.et-separated [data-beat=shout] {--tone:#ff806d;font-weight:650}
-#chat .mes.et-separated [data-beat=fear] {--tone:#b796ff}
-#chat .mes.et-separated [data-beat=signal] {--tone:#75d8ff;background:repeating-linear-gradient(#81cfff10 0 1px,transparent 1px 5px),#121e2bf5}
-#chat .mes.et-separated [data-beat=whisper] {--tone:#a6badb;font-style:italic;border-style:dashed}
-#chat .mes.et-separated [data-beat=thought] {--tone:#d1a5ff;text-shadow:0 0 10px #c288ff88}
-#chat .mes.et-separated [data-beat=warm] {--tone:#ffa1be}
+#chat .mes.et-separated [data-beat=shout] {--tone:#eb9a85;font-weight:600}
+#chat .mes.et-separated [data-beat=fear] {--tone:#acafd4}
+#chat .mes.et-separated [data-beat=signal] {--tone:#90c5d5}
+#chat .mes.et-separated [data-beat=whisper] {--tone:#a6badb;font-style:italic}
+#chat .mes.et-separated [data-beat=thought] {--tone:#b6adcb}
+#chat .mes.et-separated [data-beat=warm] {--tone:#e3a8a2}
 @media (prefers-reduced-motion:no-preference) {
     .et-live-beat[data-beat=shout] > p {animation:et-impact .72s ease-out}
     .et-live-beat[data-beat=fear] > p {animation:et-tremor .22s linear 7}
     .et-live-beat[data-beat=signal] > p {animation:et-signal .44s ease-out 3}
-    .et-live-beat[data-beat=thought] > p {animation:et-drift 1.3s ease-in-out 2}
+    .et-live-beat[data-beat=thought] > p {animation:et-voice-drift 1.3s ease-in-out 2}
     .et-live-beat:is([data-beat=warm],[data-beat=reveal]) {animation:et-light 1.6s ease-out}
 }
 @keyframes et-tremor {20%{transform:translate(-1.6px,1px)}50%{transform:translate(1.7px,-1px)}80%{transform:translate(-.6px,-1px)}}
 @keyframes et-impact {10%{transform:scale(1.035) translateX(-3px)}22%,50%{transform:translateX(4px)}34%,64%{transform:translateX(-3px)}80%{transform:translateX(1px)}}
-@keyframes et-light {25%{filter:brightness(1.4)}}
-#chat .mes.et-separated [data-beat=exposed] {--tone:#ffa653}
+@keyframes et-light {25%{filter:brightness(1.16)}}
+#chat .mes.et-separated [data-beat=exposed] {--tone:#efae76}
 #chat .et-separated [data-beat=exposed]::after {
-    content:"◇  Ложь раскрыта"; display:block; width:fit-content; color:#ffcb90;
+    content:"◇  Ложь раскрыта"; display:block; width:fit-content; color:var(--et-highlight);
     font:600 13px/1.5 var(--et-interface-font,system-ui); margin-top:7px;
-    border-top:1px solid #ffa65370; padding-top:4px;
+    border-top:1px solid var(--et-surface-edge); padding-top:4px;
 }
 @media (prefers-reduced-motion:no-preference) {
     .et-live-beat[data-beat=exposed] > p {animation:et-signal .45s ease-out 2}
@@ -133,30 +176,33 @@ dialog.et-object-sheet {
 
 #chat .et-separated .et-focus {font:inherit;color:inherit;overflow-wrap:anywhere}
 #chat .et-separated button.et-focus {
-    display:inline; padding:2px 0; border:0; border-bottom:1px dashed #ffd085;
-    border-radius:0; color:#ffda99; background:linear-gradient(transparent 65%,#ffb45426);
+    display:inline; padding:2px 0; border:0; border-bottom:1px dashed currentColor;
+    border-radius:0; color:var(--et-highlight); background:transparent;
     cursor:pointer;white-space:normal;text-align:inherit;
 }
 #chat .et-separated button.et-focus::after {content:" ◇";font-size:.82em}
-#chat .mes.et-separated [data-beat=memory] {--tone:#d9bd98;font-style:italic;background:linear-gradient(125deg,#453639,#211d28)}
+#chat .mes.et-separated [data-beat=memory] {--tone:#d9bd98;font-style:italic}
 #chat .mes.et-separated [data-beat=cold] {--tone:#9bd3f4}
-#chat .mes.et-separated [data-beat=hypnosis] {--tone:#c7a2ff}
-.et-focus:is([data-voice=thought],[data-voice=hypnosis]) {text-shadow:0 0 9px #bc8eff}
+#chat .mes.et-separated [data-beat=hypnosis] {--tone:#baa6cc}
 .et-speaker[data-bond]::after {content:attr(data-bond);color:#ffabc1;font-size:17px;opacity:0}
-.et-object-sheet {overflow-wrap:anywhere}
-.et-object-sheet[data-prop] p {padding:16px;border:1px solid #ffffff25;border-radius:12px;background:#302939;white-space:pre-wrap}
-.et-object-sheet:is([data-prop=message],[data-prop=terminal]) p {background:repeating-linear-gradient(#97ccff0a 0 1px,transparent 1px 5px),#101828;color:#b1e4ff;border-color:#76ccff55;font-family:monospace}
-.et-object-sheet:is([data-prop=notice],[data-prop=letter]) p {border-left:3px solid #dcb086;background:#342b29;color:#ffdfbd}
-.et-object-sheet:is([data-prop=seal],[data-prop=puzzle]) p {text-align:center;background:radial-gradient(ellipse,#54386a,#211b2b);border:3px double #c49aea77}
+.et-object-sheet[data-prop] p {
+    margin:10px 0; padding:12px; border:1px solid var(--et-surface-edge);
+    border-radius:10px; background:var(--et-surface-cover); white-space:pre-wrap;
+}
+.et-object-sheet:is([data-prop=message],[data-prop=terminal]) p {
+    background:var(--et-surface-input); border-inline-start:2px solid #87aabc; font-family:monospace;
+}
+.et-object-sheet:is([data-prop=notice],[data-prop=letter]) p {border-inline-start:2px solid var(--et-action)}
+.et-object-sheet:is([data-prop=seal],[data-prop=puzzle]) p {text-align:center; border:3px double #a6acb967}
 .et-cue {
     position:fixed;inset:0;z-index:4051;pointer-events:none;display:grid;align-content:center;
     text-align:center;gap:12px;box-sizing:border-box;padding:8vw;overflow:hidden;
     color:#fff3dd;font:500 clamp(22px,6vw,36px)/1.25 system-ui;overflow-wrap:anywhere;
     animation:et-passage 1.35s both;
 }
-.et-cue-cut {background:radial-gradient(ellipse,#191823fa,#070611fa);animation-duration:1.75s}
+.et-cue-cut {background:radial-gradient(ellipse,#1b1d1ffa,#08090afa);animation-duration:1.75s}
 .et-cue-cut::before {content:"";width:64px;height:1px;background:#ffcd94;margin:0 auto 8px}
-.et-cue-cut small {color:#d8bed0;font-size:16px;letter-spacing:.04em}
+.et-cue-cut small {color:var(--et-surface-muted);font-size:16px;letter-spacing:.04em}
 .et-cue-venom {background:radial-gradient(ellipse,transparent 45%,#832fa273 85%,#350630)}
 .et-cue-blackout {background:radial-gradient(ellipse,#05040888,#000);backdrop-filter:blur(4px)}
 .et-cue-freeze {backdrop-filter:grayscale(1);box-shadow:inset 0 0 80px #92dfff80}
@@ -167,7 +213,7 @@ dialog.et-object-sheet {
     .et-live-beat .et-focus[data-voice=hypnosis] {animation:et-wave 1.2s 2}
     .et-live-beat .et-focus[data-voice=stammer] {animation:et-stutter 1s steps(3)}
     .et-live-beat .et-focus[data-voice=shout] {display:inline-block;max-width:100%;animation:et-emphasis .55s}
-    .et-animated button.et-focus {animation:et-light 1.4s 2}
+    .last_mes .et-animated button.et-focus {animation:et-light 1.4s 2}
     .et-animated .et-speaker[data-bond]::after {animation:et-passage 2.8s both}
 }
 @media (prefers-reduced-motion:reduce) {.et-cue {display:none}}
@@ -187,25 +233,27 @@ dialog.et-object-sheet {
 
 /* Speaker actions share the existing heading and its status icons. */
 #chat .mes.et-separated .et-speaker[role=button] {
-    width:fit-content; max-width:100%; min-height:36px; box-sizing:border-box;
-    padding:4px 8px; margin:-9px -8px 0; border-radius:10px; cursor:pointer;
+    width:fit-content; max-width:100%; min-width:44px; min-height:44px; box-sizing:border-box;
+    padding:4px 8px 8px; margin:-11px -8px -6px; border-radius:8px; cursor:pointer;
     pointer-events:auto; touch-action:manipulation; user-select:none;
 }
-.et-speaker[role=button]::before { text-decoration:underline dotted color-mix(in srgb,currentColor 48%,transparent); text-underline-offset:4px; }
+.et-speaker[role=button]:not([data-bond])::after {
+    content:""; width:5px; height:5px; border:solid currentColor;
+    border-width:1.5px 1.5px 0 0; transform:rotate(45deg); opacity:.65; flex:none;
+}
 .et-speaker[role=button]:focus-visible { outline:2px solid currentColor; }
 .et-speaker[role=button]:active { background:#ffffff0f; }
 
 #chat .mes.et-separated [data-beat=interrupt] { --tone:#e99f90; border-top-left-radius:2px; }
 #chat .mes.et-separated [data-beat=blackout] {
-    --tone:#a0a0cd; background:radial-gradient(ellipse at 40% 10%,#222339,#0a0b13);
+    --tone:#939da9; background:#121416;
 }
 #chat .mes.et-separated [data-beat=wake] {
-    --tone:#ffcaaf; background:linear-gradient(155deg,#4b3439,#211e29 75%);
+    --tone:#e3b699;
 }
 #chat .mes.et-separated [data-beat=incoming] {
-    --tone:#9ec7ff; margin-inline:auto; width:fit-content;
-    background:linear-gradient(130deg,#213048,#1b202f); padding-inline-start:46px;
-    box-shadow:0 5px 18px #090b163d; border-color:#9ac3ff56; font-size:.95em;
+    --tone:#a1bbd1; margin-inline:auto; width:fit-content;
+    background:var(--et-surface-raised); padding-inline-start:42px; font-size:.95em;
 }
 /* A decorative envelope. The source paragraph remains the only notification. */
 #chat .mes.et-separated [data-beat=incoming]::before {
@@ -222,12 +270,13 @@ dialog.et-object-sheet {
 .et-vision-wake { background:linear-gradient(155deg,#ffe5c76b,transparent 65%); }
 @keyframes et-vision-fade {from,to{opacity:0} 36%{opacity:.86}}
 .et-cue-arrival {
-    inset:calc(var(--topBarBlockSize, 56px) + 12dvh) 0 auto; padding:22px 8vw; gap:6px;
-    background:linear-gradient(90deg,transparent,#100f1df0 20% 80%,transparent);
+    inset:calc(var(--topBarBlockSize, 56px) + 12vh) 0 auto;
+    inset:calc(var(--topBarBlockSize, 56px) + 12dvh) 0 auto; padding:clamp(12px,3vh,22px) 8vw; gap:6px;
+    background:linear-gradient(90deg,transparent,#141619f0 20% 80%,transparent);
     font-size:clamp(19px,5vw,30px); font-weight:600; text-shadow:0 2px 10px #000;
     animation:et-arrive 1.65s ease-out both;
 }
-.et-cue-arrival small { color:#e8d8ea; font-size:14px; font-variant-numeric:tabular-nums; }
+.et-cue-arrival small { color:var(--et-surface-text); font-size:14px; font-variant-numeric:tabular-nums; }
 @keyframes et-arrive {
     from { opacity:0; transform:translateY(-6px) }
     20%,72% { opacity:1; transform:none }
@@ -244,7 +293,7 @@ dialog.et-object-sheet {
 }
 @media (prefers-reduced-motion:reduce) { .et-vision { display:none; } }
 @keyframes et-cut-in { from { opacity:.48; transform:translateX(-9px) } 52% {transform:translateX(2px)} }
-@keyframes et-reveal { 0%,28% { opacity:.32; transform:translateY(3px) } 60% { opacity:1; filter:brightness(1.25) } }
+@keyframes et-reveal { 0%,28% { opacity:.32; transform:translateY(3px) } 60% { opacity:1; filter:brightness(1.14) } }
 @keyframes et-recall { from { opacity:.45; filter:sepia(.85); transform:translateY(4px) } 48%{filter:sepia(.35)} }
 @keyframes et-whisper { from {opacity:.42; transform:translateX(4px)} 50% {opacity:.82} }
 @keyframes et-receive { from {opacity:.4; transform:translateY(-9px) scale(.985)} 72% {transform:translateY(2px)} }

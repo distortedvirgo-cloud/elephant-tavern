@@ -1,32 +1,18 @@
-/* The mood lights the edges of the shell. Keep text and controls legible
-   even if the scene director chooses a very dark tint. */
+/* Keep persistent controls quiet even when the scene has a strong tint. */
 body.et-shell {
-    --et-rose: color-mix(in srgb, var(--et-highlight) 74%, var(--et-accent));
-    --et-iris: color-mix(in srgb, #c0aeff 70%, var(--et-accent-2));
-    --et-rim: inset 0 1px #ffffff12;
-    --et-lift: 0 6px 16px #05040e35;
-}
-
-/* The status bar, character and game read as a single header. */
-body.et-shell #et-header {
-    background:
-        radial-gradient(155px 90px at 82px 100%, color-mix(in srgb, var(--et-rose) 13%, transparent), transparent),
-        linear-gradient(115deg, #191720, #191923 58%, #222030);
-    -webkit-backdrop-filter:none;
-    backdrop-filter:none;
-}
-body.et-shell #et-header .et-ava-wrap {
-    border-radius:50%;
-    box-shadow:0 2px 8px #0706118c, 0 0 18px color-mix(in srgb, var(--et-rose) 23%, transparent);
+    --et-rose: var(--et-highlight);
+    --et-lift: 0 3px 10px #0002;
 }
 body.et-shell #et-header .et-ava-ring {
-    background:conic-gradient(from 25deg, var(--et-rose), var(--et-iris), var(--et-accent-2), var(--et-rose)) border-box;
-    opacity:1;
+    background:var(--et-surface-edge) border-box;
+    border-width:1px;
+}
+body.et-shell.et-generating #et-header .et-ava-ring {
+    background:conic-gradient(transparent, var(--et-action)) border-box;
+    border-width:2px;
 }
 body.et-shell #et-header .et-name { color:var(--et-surface-text); letter-spacing:-.015em; }
-body.et-shell #et-header .et-sub { color:#d5cfe3; }
-body.et-shell #et-header .et-hb { color:#d4cfe4; }
-body.et-shell #et-header [data-et-act="hub"] { color:var(--et-rose); }
+body.et-shell #et-header .et-hb { color:#c2c5c8; }
 
 /* Three status icons plus the overflow count still leave room for a name.
    Compress the gaps only, never the action buttons. */
@@ -40,121 +26,77 @@ body.et-shell #et-header [data-et-act="hub"] { color:var(--et-rose); }
 }
 body.et-shell #eg-hud {
     margin:0;
-    padding-inline:clamp(12px, 4vw, 22px);
-    border-radius:0 0 18px 18px;
-    background:
-        radial-gradient(200px 95px at 14% 0, color-mix(in srgb, var(--et-rose) 7%, transparent), transparent),
-        linear-gradient(162deg, #1d1b25f7, #181720fb 65%, #201e2dfa);
+    padding-inline:clamp(10px, 3.5vw, 22px);
+    border-radius:0 0 12px 12px;
+    background:var(--et-surface-night);
     font-family:var(--et-interface-font);
 }
-body.et-shell #eg-hud:not(.eg-lowhp) { box-shadow:inset 0 1px #ffffff0a, var(--et-lift); }
-body.et-shell #eg-hud.eg-lowhp { box-shadow:inset 0 -2px #ff70848c, var(--et-lift); }
-body.et-shell #eg-hud .eg-time { font-weight:600; }
-body.et-shell #eg-hud .eg-loc { color:#dfd9ec; opacity:1; }
-body.et-shell #eg-hud .eg-money { color:#ffd598; flex-shrink:0; }
-body.et-shell #eg-hud .eg-harm .eg-lbl { color:#ff97af; }
-body.et-shell #eg-hud .eg-pip-hp.on {
-    background:linear-gradient(#ffacc3, #ff637d);
-    box-shadow:0 0 6px #ff5b805c;
-}
-body.et-shell #eg-hud .eg-pip-st.on { background:linear-gradient(#ffe5af, #ffb54e); }
-body.et-shell #eg-hud .eg-play-open[data-live=true] i {
-    color:var(--et-rose);
-    background:linear-gradient(145deg, #54394e, #36283e);
-    box-shadow:var(--et-rim), 0 2px 6px #08071850;
-}
+body.et-shell #eg-hud:not(.eg-lowhp) { box-shadow:inset 0 1px #ffffff0b; }
+body.et-shell #eg-hud.eg-lowhp { box-shadow:inset 0 -2px #df827d; }
+body.et-shell #eg-hud .eg-time { font-weight:550; }
+body.et-shell #eg-hud .eg-loc { color:#c5c8cb; opacity:1; }
+body.et-shell #eg-hud .eg-money { color:var(--et-surface-text); flex-shrink:0; }
+body.et-shell #eg-hud .eg-piece { filter:saturate(.38); }
+body.et-shell #eg-hud .eg-harm .eg-lbl { color:#d99491; }
+body.et-shell #eg-hud .eg-pip-hp.on { background:#cf8b87; box-shadow:none; }
+body.et-shell #eg-hud .eg-stress .eg-lbl { color:#c8b699; font-size:11px; }
+body.et-shell #eg-hud .eg-pip-st.on { background:#c8b699; }
 body.et-shell #eg-hud .eg-stress:active,
-body.et-shell #eg-hud .eg-play-open:active { background:#ffffff0b; border-radius:12px; }
-body.et-shell #eg-hud .eg-lvlup { background:#383047; color:var(--et-iris); }
+body.et-shell #eg-hud .eg-play-open:active { background:#ffffff0b; border-radius:10px; }
+body.et-shell #eg-hud .eg-lvlup { background:var(--et-surface-raised); color:var(--et-highlight); }
 
-/* Light falls from each speaker's name. Dramatic beats own their surface
-   and motion. No filters or individual compositing layers on chat history. */
-body.et-shell #chat .mes.et-separated .et-voice:not([data-beat]) {
-    background:
-        radial-gradient(ellipse 290px 140px at top left, color-mix(in srgb, var(--voice) 12%, transparent), transparent),
-        linear-gradient(140deg, #1e1d29f5, #181721f7);
-    box-shadow:var(--et-rim), 0 3px 8px #0604101f;
-}
-body.et-shell #chat .mes.et-separated .et-speaker {
-    font-size:.88em;
-    font-weight:650;
-}
-/* Model-selected colours can be nearly black. Keep their hue and lift only
-   the darkest voices in WebViews with relative colour support. */
-body.et-shell #chat .mes.et-separated :is(.et-speaker,.et-spoken font[color],.et-spoken q) {
-    color:color-mix(in srgb, var(--voice), white 58%);
-}
-@supports (color:oklch(from black max(.77, l) c h)) {
-    body.et-shell #chat .mes.et-separated :is(.et-speaker,.et-spoken font[color],.et-spoken q) {
-        color:oklch(from color-mix(in srgb, var(--voice), white 42%) max(.77, l) c h);
+/* Reclaim one row on landscape phones. The clock list can shrink, controls cannot. */
+@media (min-width:540px) {
+    body.et-shell #eg-hud {
+        display:flex;
+        flex-wrap:wrap;
+        column-gap:12px;
     }
+    /* The desktop chat can be much narrower than the viewport. */
+    body.et-shell #eg-hud .eg-sky { flex:1.15 1 270px; min-width:0; }
+    body.et-shell #eg-hud .eg-hud-stats { flex:1 1 255px; min-width:0; margin:0; }
 }
-body.et-shell #chat .mes.et-separated .et-speaker[role=button]:not([data-bond])::before { text-decoration:none; }
-body.et-shell #chat .mes.et-separated .et-speaker[role=button]:not([data-bond])::after {
-    content:"";
-    width:5px;
-    height:5px;
-    border:solid currentColor;
-    border-width:1.5px 1.5px 0 0;
-    transform:rotate(45deg);
-    opacity:.7;
-    flex:none;
+@media (min-width:540px) and (max-width:680px) {
+    body.et-shell #eg-hud { padding-inline:10px; }
+    body.et-shell #eg-hud .eg-sky { gap:5px; }
+    body.et-shell #eg-hud .eg-hud-stats { flex-basis:235px; }
+    body.et-shell #eg-hud .eg-play-open::after { display:none; }
 }
-body.et-shell #chat .mes.et-separated .et-narration:not([data-beat]) {
-    color:#e7e2ee;
-    background:linear-gradient(90deg, #11101ad6, #11101ab7);
-    line-height:1.6;
-}
-body.et-shell #chat .mes.et-separated .et-narration > p > em { color:#d0ccdb; }
-body.et-shell #chat .mes[is_user="true"] .mes_block {
-    background:
-        linear-gradient(145deg, transparent, color-mix(in srgb, var(--et-rose) 12%, transparent)),
-        color-mix(in srgb, var(--et-accent) 9%, #231d2e);
-    box-shadow:var(--et-rim), 0 4px 10px #06041026;
-}
-body.et-shell #chat .mes[is_user="true"] .name_text { color:var(--et-rose); }
-
-/* The composer keeps SillyTavern's own stop/send visibility and dimensions. */
+body.et-shell #chat .mes[is_user="true"] .name_text { color:#c8cacc; }
 body.et-shell #form_sheld #send_form {
-    background:linear-gradient(130deg, #272432, #1a1924 49%, #23202e) !important;
-    box-shadow:inset 0 1px #ffffff08, 0 4px 16px #05040f4d;
-    -webkit-backdrop-filter:none;
-    backdrop-filter:none;
+    background:var(--et-surface-cover) !important;
+    box-shadow:none;
 }
-body.et-shell #form_sheld #send_form:focus-within {
-    box-shadow:0 0 0 3px color-mix(in srgb, var(--et-rose) 10%, transparent), var(--et-lift);
-}
-body.et-shell #send_textarea { caret-color:var(--et-rose); }
+body.et-shell #send_textarea { caret-color:var(--et-highlight); resize:none; }
 body.et-shell #send_textarea::placeholder {
-    color:#b8b2c7 !important; opacity:1; text-align:start;
+    color:var(--et-surface-muted) !important; opacity:1; text-align:start;
 }
 body.et-shell #send_form #send_but {
-    background:linear-gradient(145deg, #ffdae7, var(--et-rose) 56%, var(--et-iris));
-    box-shadow:inset 0 1px 1px #ffffffad, inset 0 -2px 3px #5027493d, 0 2px 10px #f58bb52e;
+    background:var(--et-action);
+    box-shadow:none;
     text-shadow:none;
     opacity:1;
 }
-body.et-shell #ec-quick-btn { color:var(--et-rose); }
+body.et-shell #ec-quick-btn { color:var(--et-surface-text); }
 body.et-shell #ec-quick-btn[aria-expanded=true] { background:#ffffff0f; }
 body.et-shell #ec-quick:not([hidden]) {
-    background:linear-gradient(150deg, #272334, #191721 80%);
-    box-shadow:var(--et-rim), var(--et-lift);
-    gap:6px;
-    margin-bottom:6px;
+    box-shadow:var(--et-lift);
+    gap:5px;
+    margin-bottom:5px;
     overscroll-behavior:contain;
 }
 body.et-shell #ec-quick button {
-    background:#ffffff0a;
     font-family:var(--et-interface-font);
     font-weight:500;
     line-height:1.3;
 }
-body.et-shell #ec-quick button i { color:var(--et-iris); width:1.35em; text-align:center; }
-body.et-shell #ec-quick button:first-child:has(.fa-compass, .fa-pen) {
-    background:linear-gradient(120deg, #563447, #3f3044);
-}
-body.et-shell #ec-quick button :is(.fa-compass,.fa-gem,.fa-pen) { color:var(--et-rose); }
+body.et-shell #ec-quick button i { color:var(--et-surface-muted); width:1.35em; text-align:center; }
+body.et-shell #ec-quick button :is(.fa-compass,.fa-gem,.fa-pen) { color:var(--et-highlight); }
 body.et-shell #ec-quick button:active { background:#ffffff1a; }
+@media (max-height:480px) {
+    body.et-shell #ec-quick:not([hidden]) { max-height:46dvh; padding:5px; }
+    body.et-shell #form_sheld { padding-block-start:2px; padding-block-end:calc(3px + var(--et-safe-bottom)); }
+}
 
 /* Keep scrolled content behind the title bar and keep its close target in reach. */
 #et-sheet-stage .et-sheet-body { padding-top:0; scroll-padding-block-start:64px; }
@@ -162,26 +104,26 @@ body.et-shell #ec-quick button:active { background:#ffffff1a; }
     #et-sheet-stage .et-menu-heading h2 { font-size:clamp(18px, 6vw, 21px); }
     #et-sheet-stage .et-menu-heading { gap:8px; }
 }
-.et-sheet :is(.et-check,.et-li-toggle) input[type="checkbox"] {
+:is(.et-sheet .et-check,.et-sheet .et-li-toggle,.ef-sheet .ef-check,.elephant-memory .checkbox_label) input[type="checkbox"] {
     --SmartThemeCheckboxTickColor:var(--et-on-action);
-    filter:none; border:1px solid #878498; border-radius:6px; background:#262534;
+    filter:none; border:1px solid #81858a; border-radius:6px; background:var(--et-surface-raised);
     box-shadow:none; transform:none; min-width:20px; min-height:20px;
 }
-.et-sheet :is(.et-check,.et-li-toggle) input[type="checkbox"]:checked {
+:is(.et-sheet .et-check,.et-sheet .et-li-toggle,.ef-sheet .ef-check,.elephant-memory .checkbox_label) input[type="checkbox"]:checked {
     background:var(--et-action); border-color:var(--et-action);
 }
-.et-sheet :is(.et-check,.et-li-toggle) input[type="checkbox"]:focus-visible {
-    outline:2px solid #dbc1ff; outline-offset:3px;
+:is(.et-sheet .et-check,.et-sheet .et-li-toggle,.ef-sheet .ef-check,.elephant-memory .checkbox_label) input[type="checkbox"]:focus-visible {
+    outline:2px solid var(--et-highlight); outline-offset:3px;
 }
 body.et-shell #toast-container { margin-top:0; }
 body.et-shell #toast-container > .toast {
     --toast-tone:var(--et-highlight);
-    color:#f7f1fb; background-color:#272333; border:1px solid #ffffff14;
-    border-radius:16px; max-width:calc(100vw - 24px); font-family:var(--et-interface-font);
+    color:var(--et-surface-text); background-color:var(--et-surface-raised); border:1px solid #ffffff14;
+    border-radius:12px; max-width:calc(100vw - 24px); font-family:var(--et-interface-font);
     box-shadow:inset 3px 0 var(--toast-tone), 0 7px 25px #07051050; line-height:1.4;
     overflow-wrap:anywhere; text-shadow:none;
 }
 body.et-shell #toast-container > .toast-error { --toast-tone:#ff8b89 }
 body.et-shell #toast-container > .toast-warning { --toast-tone:#ffcf83 }
-body.et-shell #toast-container > .toast-info { --toast-tone:#b4c9ff }
+body.et-shell #toast-container > .toast-info { --toast-tone:#b8c5d0 }
 body.et-shell #toast-container .toast-title { color:var(--toast-tone); font-size:.94em; }

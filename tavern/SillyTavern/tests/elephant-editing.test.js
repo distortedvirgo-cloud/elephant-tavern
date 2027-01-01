@@ -339,6 +339,35 @@ test('five paragraphs preserve actors, timestamps, ordinal words, short replies,
     }
 });
 
+test('Russian dialogue after narration can start with a dash without losing a voice or time', () => {
+    const source = maskDisplay('Vera tapped the glass. "Look at 06:40."');
+    const translation = 'Вера постучала по стеклу. — Смотри на 06:40.';
+    assert.equal(restoreDisplay(source, translation), translation);
+    for (const bad of ['Вера постучала по стеклу в 06:40.', 'Вера постучала. — 06:40', translation.replace('06:40', '07:40')]) {
+        assert.equal(restoreDisplay(source, bad), null);
+    }
+    assert.equal(restoreDisplay(maskDisplay('She said. "Wait!" "I mean it!"'), 'Она сказала. — Стой!'), null);
+    assert.equal(restoreDisplay(maskDisplay('She said. <font color="#abc">"Wait!"</font>'), 'Она сказала. — Стой!'), null);
+});
+
+test('a single actor can resume direct speech after an attribution in a Russian translation', () => {
+    const source = maskDisplay('"Just you," whispered Ilya. "Leave bag 12 here."');
+    const reply = 'Только вы, — прошептал Илья. — Оставьте сумку 12 здесь.';
+    for (const passage of ['— ' + reply, '«' + reply + '»']) {
+        assert.equal(restoreDisplay(source, passage), passage);
+    }
+    const mixed = maskDisplay('He leaned in. "Just you," whispered Ilya. "Leave bag 12 here."');
+    assert.equal(restoreDisplay(mixed, '— ' + reply), null);
+    for (const passage of ['Он наклонился. — ' + reply, 'Он наклонился. «' + reply + '»', 'Он наклонился. «' + reply.slice(0, -1) + '».']) {
+        assert.equal(restoreDisplay(mixed, passage), passage);
+    }
+    for (const bad of ['— Сумка 12, — прошептал Илья.', '— Вы — номер 12 — в очереди.', '— ' + reply.replace('12', '13')]) {
+        assert.equal(restoreDisplay(source, bad), null);
+    }
+    const actors = maskDisplay('<!--actor A--> "Wait!" <!--actor B--> "Go!"');
+    assert.equal(restoreDisplay(actors, '⟦0⟧ — Стой! — сказал он. — Беги! ⟦1⟧'), null);
+});
+
 test('different quotation conventions and number punctuation are accepted without silently changing codes or signs', () => {
     for (const [source, translated] of [
         ['"Yes!"', '— Да!'], ['— Run!', '«Беги!»'], ["'Fox?'", '«Лиса?»'], ['2nd floor', 'Второй этаж'],

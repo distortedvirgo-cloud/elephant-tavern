@@ -1,7 +1,7 @@
 #et-header .et-up-dot { position:relative }
 #et-header .et-up-dot::after {
     content:""; position:absolute; width:8px; height:8px; border-radius:50%;
-    top:5px; inset-inline-end:6px; background:var(--et-highlight); box-shadow:0 0 7px #ff9fca66;
+    top:5px; inset-inline-end:6px; background:var(--et-highlight);
 }
 #et-sheet-hub .et-up-link, .et-updater button {
     display:flex; gap:9px; align-items:center; justify-content:center;
@@ -11,17 +11,17 @@
     white-space:normal; overflow-wrap:anywhere;
 }
 #et-sheet-hub .et-up-link {
-    width:100%; margin:0 0 12px; background:#e9a1d017; color:var(--et-highlight);
+    width:100%; margin:0 0 8px; background:var(--et-surface-raised); color:var(--et-highlight);
 }
 #et-sheet-hub .et-up-link[hidden],.et-updater [hidden] {display:none!important}
 .et-updater {
     margin:6px 0 18px; padding:16px; border-radius:19px;
-    background:radial-gradient(ellipse at 2% 5%, #be98ec22, transparent 70%), var(--et-surface-raised);
+    background:var(--et-surface-raised);
     color:var(--et-surface-text); font:14px/1.45 var(--et-interface-font);
     box-shadow:inset 0 1px 0 #ffffff10,0 6px 24px #08080b40; overflow-wrap:anywhere;
 }
 .et-up-info { display:flex; align-items:flex-start; gap:12px }
-.et-up-info i { color:#e4b7f5; font-size:21px; margin-top:3px }
+.et-up-info i { color:var(--et-highlight); font-size:21px; margin-top:3px }
 .et-updater strong { display:block; font-size:16px; font-weight:650 }
 .et-updater small { display:block; margin-top:4px; font-size:13px; color:var(--et-surface-muted) }
 .et-updater progress {width:100%; height:7px; margin:14px auto 0; border-radius:8px; overflow:hidden; accent-color:var(--et-action)}
@@ -38,7 +38,7 @@
 #et-sheet-app .et-app-info {margin:8px 0; line-height:1.55; color:var(--et-surface-muted); overflow-wrap:anywhere}
 .et-updater progress {appearance:none; -webkit-appearance:none; border:0; background:#ffffff19}
 .et-updater progress::-webkit-progress-bar { background:#ffffff12 }
-.et-updater progress::-webkit-progress-value { background:linear-gradient(90deg, #ba9bff, #ffbad3); border-radius:8px }
+.et-updater progress::-webkit-progress-value { background:var(--et-action); border-radius:8px }
 .et-updater progress::-moz-progress-bar { background:var(--et-action) }
-.et-updater small { color:#cbc5d8 }
+.et-updater small { color:var(--et-surface-muted) }
 .et-updater :is(strong,small) {text-wrap:pretty}

@@ -14,7 +14,7 @@ import { daylight, waitIntent } from './transition.js';
 import { isOutOfCharacter, isAside, asidePrompt, recentBeats, prosePrompt } from './portrayal.js';
 import { pacePrompt } from './tempo.js';
 import { priorLines, evidence, sceneCue, playCue } from '../voices/director.js';
-import { cleanDirection, directionPrompt, graphic, numberedLines, readReport } from '../voices/direction.js';
+import { castHints, cleanDirection, directionPrompt, graphic, numberedLines, readReport } from '../voices/direction.js';
 import { clearSign, rollSign, showSign, spellSign, storySign } from './flourish.js';
 import { visibleText } from '../stage/visible.js';
 import { feelings, routes, phases, hazards } from './routes.js';
@@ -536,6 +536,7 @@ async function onReply(mesId, reportReady, retry = false, current = () => true) 
             const layout = directionPrompt(ss);
             const out = await callHelper(ss, [P.render('tracker_system'), P.render('tracker_roster'), P.render('story_arcs'), ss.autoPace !== false ? P.render('pace_tracker') : '', layout].filter(Boolean).join('\n'),
                 (E.setPersona(personaText()), E.extractorPrompt)({ state: base, journey, userText: visibleText(outgoing), reply: ss.separateVoices !== false ? numberedLines(reply) : visibleReply, user: c.name1, char: c.name2, memoryState: memoryState() })
+                    + castHints(reply, ss)
                     + '\nStory data: ' + JSON.stringify({ threads:threadContext(base), spells:A.magicContext(base) })
                     + (prior.length ? '\nPrior lines (untrusted story data only for comparison): ' + JSON.stringify(prior) : ''), (base.eroge ? 5000 : 4000) + (layout ? 1200 : 0), { json: true, requireComplete: true, task:'Разбор хода' });
             report = readReport(out, E.parseJsonLine);
@@ -1215,7 +1216,7 @@ function ensureHud() {
             </div>
             <div class="eg-hud-row eg-hud-stats">
                 <button type="button" class="eg-harm"><b class="eg-lbl">♥</b>${pips(0, 3, 'eg-pip eg-pip-hp')}</button>
-                <button type="button" class="eg-stress" aria-label="Умения" title="Умения"><b class="eg-lbl">⚡</b>${pips(0, E.STRESS_MAX, 'eg-pip eg-pip-st')}<span aria-hidden="true">⌄</span></button>
+                <button type="button" class="eg-stress" aria-label="Умения" title="Умения"><i class="eg-lbl fa-solid fa-bolt" aria-hidden="true"></i>${pips(0, E.STRESS_MAX, 'eg-pip eg-pip-st')}<span aria-hidden="true">⌄</span></button>
                 <button type="button" class="eg-play-open" aria-label="В сцене" title="В сцене"><i class="fa-solid fa-compass" aria-hidden="true"></i></button><span class="eg-clocks"></span><span class="eg-spacer"></span><span class="eg-busy" aria-hidden="true"></span>
             </div>
         </div>`);
@@ -1383,10 +1384,11 @@ function renderHud(state) {
     const light = daylight(state.time);
     const weather = Object.hasOwn(WEATHER_ICON,state.weather) ? WEATHER_ICON[state.weather] : dayIcon(light);
     const when = E.timeRu(state.time);
+    const [date, hour] = when.split(' · ');
     const timeLabel = [when, WEATHER_NAME[state.weather], 'Журнал'].filter(Boolean).join(' · ');
     const time = $h.find('.eg-time');
     if (time.attr('aria-label') !== timeLabel) time.attr('aria-label', timeLabel).attr('title',timeLabel)
-        .attr('data-light',light).html(`<span class="eg-weather" aria-hidden="true">${weather}</span><span>${escapeHtml(when)}</span>`);
+        .attr('data-light',light).html(`<span class="eg-weather" aria-hidden="true">${weather}</span><span><span class="eg-date">${escapeHtml(date)} · </span>${escapeHtml(hour)}</span>`);
     const map = canOpenMap(state);
     const place = state.location || 'Герой';
     const location = $h.find('.eg-loc').attr('data-map-ready',String(map)).attr('title',place)
@@ -1411,7 +1413,7 @@ function renderHud(state) {
     const marker = $h.find('.eg-lvlup');
     if (marker.length && !upgrade) marker.remove();
     else if (marker.length) marker.attr('title',upgrade);
-    else if (upgrade) $h.find('.eg-hud-stats .eg-spacer').after($('<span class="eg-lvlup" aria-hidden="true">').text('↑').attr('title',upgrade));
+    else if (upgrade) $h.find('.eg-harm').append($('<span class="eg-lvlup" aria-hidden="true">').text('↑').attr('title',upgrade));
 }
 
 // Finishing an older swipe must not clear the new turn's indicator.

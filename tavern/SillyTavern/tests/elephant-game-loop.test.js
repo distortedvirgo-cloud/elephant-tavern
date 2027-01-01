@@ -149,6 +149,28 @@ test('a treatment is usable for bleeding without a wound', () => {
     assert.equal(ST.has(s, 'bleeding'), false);
 });
 
+test('tracker payments keep the player’s direction in the balance, ledger and notification', () => {
+    for (const [amount, why] of [[-12, 'за два напитка'], [12, 'за доставку']]) {
+        const s = make();
+        s.money = 65;
+        const { state, notes } = E.applyReport(s, {
+            money_ops: [{ amount, kind: 'payment', who: 'Vera', why_ru: why }],
+        });
+        assert.equal(state.money, 65 + amount);
+        assert.equal(state.ledger.at(-1).amount, amount);
+        assert.equal(notes.find(n => n.kind === 'money').delta, amount);
+    }
+});
+
+test('payments still respect the available balance and the income cap', () => {
+    const s = make();
+    assert.equal(E.moneyOp(s, { amount: -90, kind: 'payment', why_ru: 'за комнату' }), -50);
+    assert.equal(s.money, 0);
+    const cap = E.incomeCap(s);
+    assert.equal(E.moneyOp(s, { amount: cap + 1, kind: 'payment', why_ru: 'за работу' }), cap);
+    assert.equal(s.money, cap);
+});
+
 test('a tracker echo of a transaction does not duplicate stock, payments or consumption', () => {
     let s = make();
     const pack = { name_ru: 'Бинт', price: 18, qty: 3, effect: 'heal' };

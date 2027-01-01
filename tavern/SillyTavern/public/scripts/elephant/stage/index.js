@@ -10,7 +10,7 @@
  *
  * Only SillyTavern.getContext() and a couple of stable utils are used.
  */
-import { cleanDirection, directionPrompt, numberedLines, readReport } from '../voices/direction.js';
+import { castHints, cleanDirection, directionPrompt, numberedLines, readReport } from '../voices/direction.js';
 import { MODULE, ctx, toast, log, listProfiles, hasHelper, callHelper, loadHelperModels, memoryState, currentCharacter, haptic, inApp, whenRevealed } from './helper.js';
 import { Effects, AMBIENT_PRESETS } from './effects.js';
 import { MOODS, MOOD_IDS, heuristicScene, sceneEvents, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
@@ -213,7 +213,7 @@ function fitHeader(header) {
                 continue;
             }
             const height = Math.ceil(contentRect.height) + 10;
-            const size = height > 56 ? height + 'px' : '';
+            const size = height > 48 ? height + 'px' : '';
             const style = document.body.style;
             if (size !== style.getPropertyValue('--et-header-h')) style.setProperty('--et-header-h', size);
         }
@@ -283,7 +283,7 @@ function buildHub() {
 
 function buildSceneSheet() {
     const moods = Object.entries(MOODS).map(([id, m]) =>
-        `<button class="et-mood-btn" data-et-act="lockmood" data-mood="${id}" style="--m:${m.accent}">${m.icon}<span>${m.label}</span></button>`).join('');
+        `<button class="et-mood-btn" data-et-act="lockmood" data-mood="${id}" style="--m:${m.accent}"><span>${m.label}</span></button>`).join('');
     return `
         <section class="et-sheet et-menu-sheet" id="et-sheet-scene">
             <div class="et-grip"></div>
@@ -303,7 +303,7 @@ function buildSceneSheet() {
                 </div>
                 <h4 class="et-h">Закрепить настроение</h4>
                 <div class="et-moods">
-                    <button class="et-mood-btn" data-et-act="lockmood" data-mood="" style="--m:#ffffff">🎭<span>Авто</span></button>
+                    <button class="et-mood-btn" data-et-act="lockmood" data-mood="" style="--m:#ffffff"><span>Авто</span></button>
                     ${moods}
                 </div>
             </div>
@@ -664,7 +664,7 @@ function applyScene(next, { events = true, restoring = false } = {}) {
     document.body.dataset.etLight = enabled ? (scene.indoor ? 'inside' : 'outside') : 'off';
     document.body.style.setProperty('--et-light-level', String(Math.min(1, s.intensity)));
     paintEnvironment(document.getElementById('et-backdrop'), scene, enabled, !restoring && motionAllowed());
-    try { globalThis.ElephantApp?.setBarColor(m.bgA); } catch { /* */ }
+    try { globalThis.ElephantApp?.setBarColor(document.body.classList.contains('et-shell') ? '#191b1e' : m.bgA); } catch { /* */ }
 
     if (enabled) {
         const layers = scene.particles ? (scene.particles === 'none' ? [] : [scene.particles]) : ambientFor({ ...scene, mood: moodId });
@@ -807,7 +807,7 @@ async function readScene(mesId, { force = false } = {}) {
             const instructions = directionPrompt(s);
             const excerpt = s.separateVoices !== false ? numberedLines(String(original), 4000) : visibleText(original);
             const out = await callHelper(s, 'You are a precise scene classifier. Output only JSON.',
-                scenePrompt({ message: excerpt.slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions, instructions ? 1360 : 160, { json: true, task: 'Оформление сцены' });
+                scenePrompt({ message: excerpt.slice(0, 4000), state: memoryState().slice(0, 2500), previous: before, user: c.name1, char: c.name2 }) + '\n' + instructions + castHints(original, s), instructions ? 1360 : 160, { json: true, task: 'Оформление сцены' });
             const parsed = readReport(out, text => parseSceneJson(text, before));
             await whenRevealed();
             if (!valid() || seq !== sceneSeq) return;

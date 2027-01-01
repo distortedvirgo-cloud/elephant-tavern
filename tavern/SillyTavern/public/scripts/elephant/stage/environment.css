@@ -20,7 +20,7 @@ body.et-stage #et-backdrop .et-bd-gradient {
     body.et-stage #et-backdrop .et-bd-gradient {
         background:linear-gradient(170deg, var(--et-bg-a), var(--et-bg-b));
     }
-    body.et-shell #et-header { background:#191823; }
+    body.et-shell #et-header { background:var(--et-surface-night); }
     body.et-shell #et-header .et-ava-ring {
         background:linear-gradient(110deg,var(--et-accent),var(--et-accent-2)) border-box;
     }
@@ -43,7 +43,7 @@ body.et-stage #et-backdrop .et-bd-img {
     position:absolute;
     inset:0;
     pointer-events:none;
-    opacity:calc(var(--et-light-level,1) * var(--et-luminance));
+    opacity:calc(var(--et-light-level,1) * var(--et-luminance) * .38);
     background:
         radial-gradient(ellipse 66% 38% at -8% var(--et-source-y), var(--et-key), transparent 78%),
         radial-gradient(ellipse 47% 60% at 108% 72%, var(--et-fill), transparent 87%),
@@ -105,7 +105,7 @@ body.et-shell:is([data-et-light=outside],[data-et-light=inside]) #et-header::aft
     inset:auto 0 0;
     height:1px;
     background:radial-gradient(ellipse 45% 3px at var(--et-source-x) center, var(--et-sunlight), transparent);
-    opacity:calc(.54 * var(--et-light-level,1));
+    opacity:calc(.2 * var(--et-light-level,1));
 }
 
 /* Let large system fonts take an extra line while the chat and top
@@ -131,11 +131,8 @@ body.et-shell #et-header .et-ava-wrap.et-monogram::before {
     inset:0;
     border-radius:50%;
     font:600 17px var(--et-interface-font);
-    color:#fff4f8;
-    background:#33283e;
-    background:
-        radial-gradient(ellipse at 28% 0, color-mix(in srgb,var(--et-sunlight,var(--et-rose)) 28%,transparent), transparent 78%),
-        linear-gradient(147deg,#43334f,#191629);
+    color:var(--et-surface-text);
+    background:var(--et-surface-selected);
 }
 body.et-stage-paused #et-header :is(.et-ava-ring,.et-hb-cam i),
 body[data-et-light=off] #et-header :is(.et-ava-ring,.et-hb-cam i) { animation:none; }
@@ -148,16 +145,7 @@ body.et-stage #et-backdrop .et-bd-flash {
 body.et-stage-paused #et-backdrop .et-bd-img,
 body[data-et-light=off] #et-backdrop .et-bd-img { transition:none; }
 @media (prefers-reduced-motion: reduce) {
-    @supports not (color: color-mix(in srgb, black, white)) {
-    body.et-stage #et-backdrop .et-bd-gradient {
-        background:linear-gradient(170deg, var(--et-bg-a), var(--et-bg-b));
-    }
-    body.et-shell #et-header { background:#191823; }
-    body.et-shell #et-header .et-ava-ring {
-        background:linear-gradient(110deg,var(--et-accent),var(--et-accent-2)) border-box;
-    }
-}
-body.et-stage #et-backdrop .et-bd-img { transition:none; }
+    body.et-stage #et-backdrop .et-bd-img { transition:none; }
     body.et-stage #et-backdrop :is(.et-bd-flash,.et-bd-vignette),
     body.et-stage #et-slash,body.et-stage #sheld:is(.et-shake,.et-shake-hard),
     body.et-stage #et-header :is(.et-ava-ring,.et-hb-cam i) { animation:none; }

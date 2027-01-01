@@ -65,8 +65,10 @@ function promptText() {
     const t = table();
     if (!t) return '';
     const known = Object.values(t).map(v => `${v.name} #${v.color}`).join('; ');
-    const blocks = c.extensionSettings?.elephant_stage?.separateVoices === false ? '' : render('voice_blocks');
-    return `${blocks} [Speech colours: if a character speaks, their spoken line goes in <font color=#hex>"…"</font> in that character's own colour, so the reader can tell voices apart. ${known ? `Voices so far (keep them exactly): ${known}.` : 'No voices yet.'} Anyone who already spoke earlier in this chat keeps the colour they had there. Narration and ${c.name1}'s words stay uncoloured. When a character speaks for the first time, choose a colour for them yourself — readable on a dark background, clearly different from every colour above — and add <!--voice Name=#hex--> on its own line once. Never give two characters the same colour.]`;
+    const stage = c.extensionSettings?.elephant_stage;
+    const blocks = stage?.separateVoices === false ? '' : render('voice_blocks');
+    const delivery = blocks && stage?.storyArt !== false && stage?.effects !== false ? render('voice_delivery') : '';
+    return `[Speech colours: if a character speaks, their spoken line goes in <font color=#hex>"…"</font> in that character's own colour, so the reader can tell voices apart. ${known ? `Voices so far (keep them exactly): ${known}.` : 'No voices yet.'} Anyone who already spoke earlier in this chat keeps the colour they had there. Narration and ${c.name1}'s words stay uncoloured. When a character speaks for the first time, choose a colour for them yourself — readable on a dark background, clearly different from every colour above — and add <!--voice Name=#hex--> on its own line once. Never give two characters the same colour.]\n${blocks}\n${delivery}`.trim();
 }
 
 export function updatePrompt() {

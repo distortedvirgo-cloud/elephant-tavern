@@ -5,8 +5,8 @@ import { playWords } from './words.js';
 // Points use a perspective projection. Each six-point crystal is a rotating
 // bipyramid with depth-sorted faces, shaded by a fixed light above the word.
 const palettes = {
-    hypnosis:['#ba7afa','#efb6ff'], thought:['#9679ff','#ebcbff'],
-    fear:['#ab79ef','#edbbff'], stammer:['#a576da','#ceb7ff'],
+    hypnosis:['#af8ec2','#e1bfeb'], thought:['#8f96b7','#d7d9ec'],
+    fear:['#9594bd','#dad6ea'], stammer:['#b392ad','#dbcfe5'],
     cold:['#448aff','#a7f2ff'], whisper:['#789ffa','#caf4ff'],
     shout:['#ff6050','#ffdc91'], interrupt:['#ff715d','#ffc891'],
     signal:['#38bef0','#d3ffff'], incoming:['#629ffa','#a0ecff'],
@@ -41,7 +41,7 @@ function facet(c, x, y, r, angle, tint, light) {
         }
     }
     for (const { a,b,apex,shine } of faces.sort((f,g) => f.depth - g.depth)) {
-        c.fillStyle = shine > 1 ? '#fffaff' : shine > .25 ? light : shine > -.35 ? tint : '#514673';
+        c.fillStyle = shine > 1 ? '#fffaff' : shine > .25 ? light : shine > -.35 ? tint : '#494c5a';
         c.beginPath();
         c.moveTo(x + a[0], y + a[1]);
         c.lineTo(x + b[0], y + b[1]);
@@ -100,7 +100,7 @@ function draw(c, fx, t, radius, intensity) {
     const out = 1 - (1-t) ** (shock ? 5 : 2);
     c.globalAlpha = fade * clamp(intensity);
     const glow = c.createRadialGradient(0,0,1,0,0,100);
-    glow.addColorStop(0, tint + '55');
+    glow.addColorStop(0, tint + '36');
     glow.addColorStop(1, tint + '00');
     c.fillStyle = glow;
     c.fillRect(-100,-100,200,200);

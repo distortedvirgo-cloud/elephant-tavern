@@ -1,12 +1,9 @@
-/* Route view. Light comes from the same clock as the scene. The base colors
-   stay legible in quiet mode and in a desktop theme without a stage. */
+/* Keep the route readable across scene lighting changes. */
 .eg-atlas {
-    --route-ink: #ffcd9d;
-    --route-hot: #ffaccb;
-    --route-ambient: color-mix(in srgb,var(--et-airlight,#b09cef) 15%,transparent);
-    --route-glow: color-mix(in srgb,var(--et-sunlight,#ffcaaa) 12%,transparent);
-    --route-line: #aea5c7;
-    --route-bg: #171622;
+    --route-ink: var(--et-action, #e4b98e);
+    --route-hot: var(--et-surface-text, #e1e2e3);
+    --route-line: var(--et-surface-muted, #a8acb1);
+    --route-bg: var(--et-surface-input, #141619);
     min-width: 0;
 }
 .eg-atlas .eg-map-tools:first-child { margin-top: 0; }
@@ -21,7 +18,7 @@
 .eg-atlas .eg-map-tools select {
     border-color: #ffffff19;
     border-radius: 12px;
-    padding-inline: 12px;
+    padding-inline: 10px;
     background: #ffffff07;
 }
 .eg-atlas .eg-needle { transform-origin: 12px 12px; color: var(--route-hot); }
@@ -29,37 +26,31 @@
 .eg-atlas .eg-map-view {
     height: clamp(200px, 36dvh, 430px);
     display: flex;
-    border: 1px solid #ffffff15;
-    background:
-        radial-gradient(#cebeef27 .8px, transparent 1px) center / 15px 15px,
-        radial-gradient(ellipse at 87% 90%, var(--route-ambient), transparent 70%),
-        radial-gradient(ellipse at 0 0, var(--route-glow), transparent 68%),
-        var(--route-bg);
-    box-shadow: inset 0 0 22px #08071846;
+    border: 1px solid var(--et-surface-edge);
+    background: radial-gradient(#ffffff1e .8px, transparent 1px) center / 15px 15px, var(--route-bg);
     scrollbar-width: thin;
-    scrollbar-color: #e5d7ff32 transparent;
-    border-radius: 18px;
+    scrollbar-color: #ffffff33 transparent;
+    border-radius: 12px;
 }
 .eg-atlas .eg-map-size { flex: none; margin: auto; }
 .eg-atlas .eg-map-node {
     text-shadow: none;
-    color: #edeaf9;
-    background: linear-gradient(168deg, #343143, #292735);
-    border-color: #68637d;
-    border-radius: 15px;
-    box-shadow: 0 3px #211d2b, 0 6px 12px #08051252, inset 0 1px #ffffff12;
+    color: var(--et-surface-text);
+    background: var(--et-surface-raised);
+    border-color: #62666b;
+    border-radius: 12px;
     padding: 3px 6px;
     cursor: pointer;
 }
 .eg-atlas .eg-map-node span { font-size: 13.5px; font-weight: 550; line-height: 1.24; }
 .eg-atlas .eg-map-node.eg-route {
-    background: linear-gradient(163deg, #523e40, #332934);
-    border-color: #dfab83;
+    background: var(--et-surface-selected);
+    border-color: var(--route-ink);
 }
 .eg-atlas .eg-map-node[data-current=true] {
     border-width: 1px;
-    background: linear-gradient(145deg, #554144, #3c3037);
-    box-shadow: 0 0 0 3px #edbd8d25, inset 0 1px #fff3, 0 4px #251d2b;
+    background: color-mix(in srgb, var(--route-ink) 12%, var(--et-surface-cover));
+    box-shadow: 0 0 0 2px #e4b98e26;
 }
 .eg-atlas .eg-map-node[data-current=true] small {
     display: flex;
@@ -75,14 +66,12 @@
     width: 6px;
     height: 6px;
     background: currentColor;
-    box-shadow: 0 0 6px currentColor;
 }
 .eg-atlas .eg-map-node[aria-pressed=true]:not(:focus-visible) { outline: none; }
 .eg-atlas .eg-map-node[aria-pressed=true][data-current=false] {
-    border-color: #ffbbda;
-    color: #fff3f9;
-    background: linear-gradient(158deg, #854662, #5b3652);
-    box-shadow: 0 0 0 4px #ed8fb62b, 0 3px #371831, 0 5px 16px #f097ad29, inset 0 1px #fff2;
+    border: 2px solid var(--route-hot);
+    color: var(--route-hot);
+    background: var(--et-surface-selected);
 }
 .eg-atlas .eg-map-node:active { transform: translateY(2px); }
 .eg-atlas .eg-map-plane svg { overflow: visible; }
@@ -92,31 +81,31 @@
     display: grid;
     grid-template-columns: 48px minmax(0, auto) 48px;
     gap: 6px;
-    margin: 4px 0 6px;
+    margin: 2px 0 4px;
 }
 .eg-atlas .eg-map-scale button {
     background: transparent;
     border: none;
-    color: #ddd6ed;
+    color: var(--et-surface-text);
     font-size: 20px;
     min-height: 44px;
 }
 .eg-atlas .eg-map-scale [data-map=fit] { font-size: 13px; font-variant-numeric: tabular-nums; }
 .eg-atlas .eg-map-scale button:active { background: #ffffff11; }
 .eg-atlas .eg-stop-head { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
-.eg-atlas .eg-stop-head b { font-size: 17px; line-height: 1.25; }
+.eg-atlas .eg-stop-head b { font-size: 16px; line-height: 1.25; }
 .eg-atlas .eg-stop-head small { flex: none; margin: 0; font-size: 12px; }
-.eg-atlas .eg-route-steps { font-size: 14px; color: #e1dbea; margin: 3px 0; }
+.eg-atlas .eg-route-steps { font-size: 14px; color: var(--et-surface-text); margin: 3px 0; }
 .eg-atlas .eg-map-detail small.eg-route-eta { font-size: 14px; color: var(--route-ink); font-variant-numeric: tabular-nums; }
 .eg-atlas .eg-map-detail .eg-route-go {
     display: block;
-    margin: 12px 0 0;
-    min-height: 48px;
-    border-radius: 14px;
+    margin: 8px 0 0;
+    min-height: 44px;
+    border-radius: 11px;
     font: inherit;
     font-weight: 650;
-    color: #2a1d26;
-    background: linear-gradient(115deg,#fac493,#ffb2cc);
+    color: var(--et-on-action);
+    background: var(--route-ink);
 }
 .eg-atlas .eg-map-detail .eg-route-hint { font-size: 12px; margin: 6px 0 12px; text-align: center; }
 .eg-atlas .eg-map-detail button[data-exit] { min-height: 44px; border-radius: 12px; background: #ffffff0a; }
@@ -152,7 +141,7 @@
     padding: 0;
     cursor: pointer;
     border-radius: 9px;
-    min-height: 36px;
+    min-height: 44px;
     -webkit-tap-highlight-color: transparent;
 }
 body.et-shell #eg-hud { padding-block: 0; }
@@ -166,27 +155,31 @@ body.et-shell #eg-hud { padding-block: 0; }
 }
 #eg-hud .eg-weather { display: grid; place-items: center; width: 18px; font-size: 15px; }
 #eg-hud .eg-weather svg { width: 19px; height: 19px; color: var(--sky-accent); }
-[data-light=day] { --sky-accent: #ffd298; }
-[data-light=night] { --sky-accent: #bab7ff; }
-[data-light=dawn] { --sky-accent: #ffc0ba; }
-[data-light=dusk] { --sky-accent: #ffaf8e; }
-#eg-hud .eg-loc { flex: 1 1 50%; min-width: 24px; }
+[data-light=day] { --sky-accent: #d7bc9a; }
+[data-light=night] { --sky-accent: #a9bacc; }
+[data-light=dawn] { --sky-accent: #c8afaa; }
+[data-light=dusk] { --sky-accent: #d1a996; }
+#eg-hud .eg-loc { flex: 1 1 50%; min-width: 44px; }
 #eg-hud .eg-loc[data-map-ready=true]::before {
     content: "";
     display: inline-block;
     width: 8px;
     height: 8px;
     margin: 0 7px 0 2px;
-    border: 2px solid var(--et-rose,#ffb6ce);
+    border: 2px solid var(--et-highlight);
     border-radius: 50% 50% 50% 0;
     transform: translateY(-2px) rotate(-45deg);
     box-sizing: content-box;
 }
-#eg-hud .eg-money { min-width: 36px; max-width: 26%; justify-content: flex-end; }
-#eg-hud .eg-harm { flex: none; min-width: 44px; }
-#eg-hud button:focus-visible { outline: 2px solid var(--et-rose,#ffb6ce); outline-offset: -2px; }
+#eg-hud .eg-money { min-width: 44px; max-width: 26%; justify-content: flex-end; }
+#eg-hud .eg-harm { flex:none; min-width:44px; position:relative; }
+#eg-hud .eg-harm .eg-lvlup {
+    position:absolute; top:0; right:1px;
+    width:15px; height:15px; font-size:12px;
+    pointer-events:none;
+}
+#eg-hud button:focus-visible { outline: 2px solid var(--et-highlight); outline-offset: -2px; }
 #eg-hud button:is(.eg-time,.eg-loc,.eg-money,.eg-harm):active { background: #ffffff10; }
-#eg-hud .eg-hud-stats { margin-top: -1px; }
 #eg-hud .eg-hud-stats .eg-play-open {
     order: 4;
     margin-left: auto;
@@ -194,7 +187,8 @@ body.et-shell #eg-hud { padding-block: 0; }
     flex-shrink: 0;
 }
 #eg-hud .eg-play-open[data-live=true] {
-    color: var(--et-rose,#ffb6ce);
+    color: var(--et-highlight);
+    padding-inline: 8px;
 }
 body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: none; }
 #eg-hud .eg-play-open[data-live=true]::after {
@@ -202,14 +196,30 @@ body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: 
     padding-left: 6px;
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--et-rose,#ffb6ce);
-}
-#eg-hud .eg-play-open[data-live=true] {
-    background: radial-gradient(ellipse at center,#ffa3ce1c,transparent 72%);
-    padding-inline: 8px;
+    color: var(--et-highlight);
 }
 #eg-hud .eg-clocks:not(:empty) ~ .eg-spacer { display: none; }
 #eg-hud:has(.eg-clocks:not(:empty)) .eg-play-open::after { display:none; }
+/* Keep all six touch targets on short phone screens. A scene clock needs
+   its own space. The journal and accessible name always include the date. */
+@media (min-width:320px) and (max-width:539px) and (max-height:740px) {
+    body.et-shell #eg-hud:has(.eg-clocks:empty) {
+        display:flex;
+        flex-wrap:wrap;
+        align-items:center;
+        padding-inline:6px;
+        column-gap:4px;
+    }
+    #eg-hud:has(.eg-clocks:empty) .eg-sky { flex:1 1 152px; gap:4px; }
+    #eg-hud:has(.eg-clocks:empty) .eg-time { gap:3px; }
+    #eg-hud:has(.eg-clocks:empty) :is(.eg-date,.eg-stress span,.eg-clocks,.eg-spacer) { display:none; }
+    #eg-hud:has(.eg-clocks:empty) .eg-loc::before,
+    #eg-hud:has(.eg-clocks:empty) .eg-play-open::after { display:none; }
+    #eg-hud:has(.eg-clocks:empty) .eg-money { max-width:32%; }
+    #eg-hud:has(.eg-clocks:empty) .eg-hud-stats { gap:0; overflow:visible; }
+    #eg-hud:has(.eg-clocks:empty) .eg-hud-stats .eg-stress { padding-inline:1px; }
+}
+
 #eg-hud button :is(i,svg) { pointer-events:none; }
 
 #chat .mes .eg-checkpoint {
@@ -223,9 +233,9 @@ body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: 
     max-width: 100%;
     overflow: hidden;
     padding: 6px 1px 9px;
-    color: #edeaf9;
+    color: var(--et-surface-text);
     font: 500 13px/1.35 var(--et-interface-font,system-ui);
-    text-shadow: 0 1px 3px #10101e;
+    text-shadow: none;
     user-select: none;
     pointer-events: none;
 }
@@ -234,7 +244,7 @@ body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: 
     flex: 1 1 12px;
     height: 1px;
     background: linear-gradient(90deg, transparent, var(--sky-accent));
-    opacity: .6;
+    opacity: .35;
     transform-origin: right center;
 }
 #chat .mes .eg-checkpoint::after { background: linear-gradient(-90deg, transparent, var(--sky-accent)); transform-origin: left center; }
@@ -249,8 +259,9 @@ body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: 
     display: grid;
     grid-template-columns: 24px minmax(0,1fr) 12px;
     width: 100%;
-    gap: 10px;
-    padding: 11px 6px 15px;
+    gap: 8px;
+    padding: 8px 6px 10px;
+    min-height: 44px;
     border: none;
     background: none;
     color: inherit;
@@ -262,19 +273,18 @@ body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: 
 .eg-waypoints .eg-waypoint:not(:last-child)::after {
     content: "";
     position: absolute;
-    top: 37px;
+    top: 34px;
     left: 16px;
     bottom: -5px;
     width: 1px;
-    background: linear-gradient(var(--sky-accent), #aca6c34c);
-    opacity: .5;
+    background: var(--et-surface-edge);
 }
-.eg-waypoint span { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.eg-waypoint span { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .eg-waypoint i { align-self: center; opacity: .5; font-size: 12px; }
-.eg-waypoint time { color: var(--sky-accent); font-size: 13px; font-variant-numeric: tabular-nums; }
-.eg-waypoint strong { font-weight: 600; font-size: 15px; line-height: 1.4; }
-.eg-waypoint small { font-size: 14px; line-height: 1.45; color: #c4bfd2; }
-#eg-state [data-diagnostics] { margin-top: 16px; }
+.eg-waypoint time { color: var(--et-surface-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.eg-waypoint strong { font-weight: 600; font-size: 14px; line-height: 1.4; }
+.eg-waypoint small { font-size: 13px; line-height: 1.45; color: var(--et-surface-muted); }
+#eg-state [data-diagnostics] { margin-top: 10px; }
 @media (max-width: 360px) {
     #eg-state .eg2-jseg .eg-seg-btn { padding-inline: 2px; font-size: 12px; }
     #eg-hud .eg-sky { gap: 6px; font-size: 12px; }
@@ -290,26 +300,24 @@ body.et-shell #eg-hud .eg-play-open[data-live=true] i { padding: 0; background: 
 @keyframes eg-daybreak { from { opacity:0; transform:translateY(7px); } }
 
 .eg-atlas .eg-map-events[hidden], .eg-atlas .eg-map-events button[hidden] { display:none; }
-.eg-atlas .eg-map-detail small.eg-arrival-margin { color:#fbd8e8; font-size:14px; }
-.eg-atlas .eg-map-detail small { color:#c0bbd0; }
+.eg-atlas .eg-map-detail small.eg-arrival-margin { color:var(--et-surface-text); font-size:14px; }
+.eg-atlas .eg-map-detail small { color:var(--et-surface-muted); }
 
 .eg-scene-watch {
     display:block;
-    width:46px;
-    height:46px;
-    color:var(--sky-accent);
+    width:38px;
+    height:38px;
+    color:var(--et-highlight);
     flex:none;
     border-radius:50%;
-    background:
-        radial-gradient(ellipse at 30% 10%,#ffffff27,transparent 58%),
-        linear-gradient(160deg,#333043,#191724);
-    box-shadow:inset 0 1px #fffa, inset 0 -2px #0f0d17, 0 3px 4px #0f0d1780;
+    background:var(--et-surface-raised);
+    border:1px solid var(--et-surface-edge);
 }
 .eg-scene-watch svg { width:100%; height:100%; }
 dialog.eg-play header:has(.eg-scene-watch) {
-    gap:12px;
-    padding:13px 10px 13px 16px;
-    background:radial-gradient(ellipse at left top,#3c3048,transparent 75%),#1c1a26;
+    gap:10px;
+    padding:8px 8px 8px 14px;
+    background:var(--et-surface-cover);
 }
 dialog.eg-play header strong { min-width:0; }
 .eg-play header time {
@@ -317,7 +325,7 @@ dialog.eg-play header strong { min-width:0; }
     white-space:nowrap;
     overflow:hidden;
     text-overflow:ellipsis;
-    color:#cec8de;
+    color:var(--et-surface-muted);
     font-size:13px;
     line-height:1.55;
     font-weight:450;
@@ -328,18 +336,17 @@ dialog.eg-play nav button {
     align-items:center;
     gap:8px;
     padding:8px 2px;
-    color:#d5cfe3;
+    color:var(--et-surface-text);
 }
-.eg-play nav .eg-glyph { color:var(--et-iris,#bfaaff); width:18px; height:18px; }
+.eg-play nav .eg-glyph { color:var(--et-surface-muted); width:18px; height:18px; }
 dialog.eg-play section button[data-choice=meeting] {
     display:flex;
     align-items:center;
     gap:10px;
-    background:linear-gradient(115deg,#49353c,#382e40);
-    color:#ffe2c4;
+    background:var(--et-surface-raised);
+    color:var(--et-highlight);
 }
-dialog.eg-play section button[data-choice=meeting]:active { background:#56374a; }
-dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inset 0 1px #ffffff08; }
+dialog.eg-play section button[data-choice=meeting]:active { background:var(--et-surface-selected); }
 @media (max-width:340px) {
     dialog.eg-play nav button { font-size:13px; gap:5px; }
     dialog.eg-play nav .eg-glyph { height:16px; width:16px; }
@@ -394,7 +401,7 @@ dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inse
 .eg-atlas .eg-itineraries {
     display:grid;
     grid-template-columns:repeat(2,minmax(0,1fr));
-    background:#100f18;
+    background:var(--et-surface-cover);
     padding:3px;
     border-radius:14px;
     gap:2px;
@@ -406,18 +413,17 @@ dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inse
     padding:5px 2px;
     font:600 13px/1.3 var(--et-interface-font,system-ui);
     background:none;
-    color:#ccc6db;
+    color:var(--et-surface-muted);
     font-variant-numeric:tabular-nums;
     border-radius:12px;
     border-color:transparent;
 }
 .eg-atlas .eg-itineraries button[aria-pressed=true] {
-    color:#ffe2cc;
-    border-color:#ffcd9d4d;
-    background:linear-gradient(140deg,#533d40,#382836);
+    color:var(--route-ink);
+    background:var(--et-surface-selected);
 }
-.eg-atlas .eg-warning { color:#e7ddec; font-size:14px; padding:0 0 5px; }
-.eg-atlas .eg-warning summary { color:#ffbdaf; padding:8px 0; cursor:pointer; font-weight:550; }
+.eg-atlas .eg-warning { color:var(--et-surface-text); font-size:14px; padding:0 0 5px; }
+.eg-atlas .eg-warning summary { color:#e7ad9f; min-height:44px; padding:10px 0; box-sizing:border-box; cursor:pointer; font-weight:550; }
 .eg-atlas:has(.eg-itineraries) .eg-map-view { height:clamp(152px,calc(85dvh - 477px),340px); }
 @media (max-height:510px) and (min-width:530px) {
     .eg-atlas:has(.eg-itineraries) .eg-map-view { height:clamp(112px,calc(94dvh - 185px),270px); }
@@ -443,7 +449,7 @@ dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inse
     width:42px;
     height:42px;
     border-radius:50%;
-    background:#9d93b3;
+    background:var(--route-line);
 }
 #eg-state .eg-overview polyline { stroke-width:9; stroke-opacity:.7; marker-start:none; marker-end:none; }
 #eg-state .eg-overview .eg-map-node.eg-route::before { background:var(--route-ink); }
@@ -452,13 +458,13 @@ dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inse
     width:64px;
     height:64px;
     background:var(--route-hot);
-    box-shadow:0 0 0 10px #662949,0 0 0 15px var(--route-hot);
+    box-shadow:0 0 0 10px var(--route-bg),0 0 0 15px var(--route-hot);
 }
 #eg-state .eg-overview .eg-map-node[data-current=true]::before {
     border-radius:8px;
     transform:rotate(45deg);
-    background:#fff0d6;
-    box-shadow:0 0 0 8px #553623,0 0 0 14px var(--route-ink);
+    background:var(--route-ink);
+    box-shadow:0 0 0 8px var(--route-bg),0 0 0 14px var(--route-ink);
 }
 @media (max-height: 705px) {
     .eg-atlas .eg-map-detail:has(.eg-itineraries) .eg-stop-head,
@@ -475,31 +481,17 @@ dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inse
 }
 
 
-/* Carry the scene's lighting through the player's sheet and its progress ring. */
-#eg-state .eg-dossier {
-    background:
-        radial-gradient(ellipse at 2% 5%,color-mix(in srgb,var(--et-sunlight,#ed91b4) 19%,transparent),transparent 72%),
-        radial-gradient(ellipse at 96% 80%,color-mix(in srgb,var(--et-airlight,#ad8de5) 12%,transparent),transparent 70%),
-        #211d2b;
-    box-shadow:inset 0 1px #ffffff0f,0 6px 12px #0807182a;
-}
-#eg-state .eg-dossier .eg2-ring {
-    background:
-        radial-gradient(closest-side,#292632 72%,#15131f 80%,transparent 82%),
-        conic-gradient(#ffc197 0%,#ffb3d1 calc(1% * var(--p)),transparent 0),
-        repeating-conic-gradient(#ffffff25 0deg 7deg,transparent 7deg 10deg);
-    box-shadow:0 0 0 3px #100f194d,0 3px 4px #0f0d1770;
-    font-variant-numeric:tabular-nums;
-}
-#eg-state .eg2-ring small { color:#ccc4d9; font-size:11px; }
 #eg-state .eg2-stat b { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 #eg-state .eg2-stat > span { overflow-wrap:anywhere; }
-#eg-state .eg2-fbtn small { color:#c0bbce; opacity:1; font-size:12px; }
+#eg-state .eg2-fbtn small { color:var(--et-surface-muted); opacity:1; font-size:12px; }
 #eg-state details.eg-compact > summary,
 #eg-state .eg-detail > summary {
     position:relative;
     display:block;
-    padding-right:29px;
+    padding:10px 29px 10px 4px;
+    min-height:44px;
+    box-sizing:border-box;
+    overflow-wrap:anywhere;
     list-style:none;
     cursor:pointer;
 }
@@ -520,31 +512,31 @@ dialog.eg-play section > button:not([data-choice],.eg-primary) { box-shadow:inse
     transform:translateY(3px) rotate(225deg);
 }
 #eg-state .eg2-empty {
-    padding:24px 12px;
+    padding:16px 10px;
     border:0;
-    color:#ccc6dd;
+    color:var(--et-surface-muted);
     gap:6px;
 }
-#eg-state .eg2-empty svg { width:32px; height:32px; color:var(--et-rose,#ffb6ce); }
-#eg-state .eg2-empty b { font-size:16px; }
+#eg-state .eg2-empty svg { width:26px; height:26px; color:var(--et-surface-muted); }
+#eg-state .eg2-empty b { font-size:15px; }
 #eg-state .eg2-empty small { font-size:14px; }
 .eg-promise {
     display:flex;
     align-items:center;
     width:100%;
     margin:10px 0;
-    gap:13px;
-    padding:14px;
-    border:1px solid #ffc8a32e;
-    background:linear-gradient(130deg,#45313b,#24202f);
-    border-radius:17px;
-    color:#f9f4fd;
+    gap:10px;
+    padding:10px;
+    border:1px solid var(--et-surface-edge);
+    background:var(--et-surface-cover);
+    border-radius:12px;
+    color:var(--et-surface-text);
     text-align:left;
     font:inherit;
 }
 .eg-promise span { display:grid; gap:4px; flex:1; min-width:0; overflow-wrap:anywhere; }
-.eg-promise time { font-size:13px; font-variant-numeric:tabular-nums; color:#ffcfb3; }
+.eg-promise time { font-size:13px; font-variant-numeric:tabular-nums; color:var(--et-highlight); }
 .eg-promise b { font-size:15px; font-weight:550; }
-.eg-promise svg { color:#ffc7a6; flex:none; width:24px; height:24px; }
-.eg-promise svg:last-child { color:#e4bed2; width:19px; height:19px; }
-button.eg-promise:active { background:#463039; }
+.eg-promise svg { color:var(--et-surface-muted); flex:none; width:20px; height:20px; }
+.eg-promise svg:last-child { width:16px; height:16px; }
+button.eg-promise:active { background:var(--et-surface-selected); }

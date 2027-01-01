@@ -18,7 +18,7 @@ export const DEFAULT_TEXT_MODEL = 'z-ai/glm-5.3';
 export const DEFAULT_HELPER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
 const OLD_TEXT_MODEL = 'xiaomi/mimo-v2.6-pro';
 /** Bump when preset.json changes: it is (re)installed once per version. */
-const PRESET_VERSION = '17';
+const PRESET_VERSION = '18';
 const PRESET_NAME = 'Elephant Tavern';
 export const DEFAULT_IMAGE_MODEL = 'anima/text-to-image';
 
@@ -26,9 +26,9 @@ const hasKey = () => Array.isArray(secret_state?.[SECRET_KEYS.NANOGPT]) ? secret
 
 function html(name, withName) {
     return `
-    <div id="ew-overlay" role="dialog" aria-modal="true">
+    <div id="ew-overlay" role="dialog" aria-modal="true" aria-labelledby="ew-title">
         <div class="ew-card">
-            <h2>Elephant Tavern</h2>
+            <h2 id="ew-title" tabindex="-1">Elephant Tavern</h2>
             ${withName ? `
             <label class="ew-field"><span>Как тебя зовут в историях?</span>
                 <input id="ew_name" type="text" class="text_pole" value="${escapeHtml(name)}" maxlength="60" autocomplete="off">
@@ -42,16 +42,16 @@ function html(name, withName) {
                 <label class="ew-field"><span>Рассказчик (основная модель)</span>
                     <input id="ew_text" type="text" class="text_pole" value="${DEFAULT_TEXT_MODEL}" list="ew_models" autocomplete="off">
                 </label>
-                <label class="ew-field"><span>Служебная (сцена, игра, память, промпты картинок) — пусто = как рассказчик</span>
-                    <input id="ew_helper" type="text" class="text_pole" value="${DEFAULT_HELPER_MODEL}" list="ew_models" placeholder="например, дешёвая flash-модель" autocomplete="off">
+                <label class="ew-field"><span>Служебная модель (игра и память)</span>
+                    <input id="ew_helper" type="text" class="text_pole" value="${DEFAULT_HELPER_MODEL}" list="ew_models" placeholder="Как у рассказчика" autocomplete="off">
                 </label>
                 <label class="ew-field"><span>Картинки</span>
                     <input id="ew_image" type="text" class="text_pole" value="${DEFAULT_IMAGE_MODEL}" autocomplete="off">
                 </label>
                 <datalist id="ew_models"></datalist>
-                <small>Всё это меняется потом: «Подключение» и «Сцена и оформление».</small>
+                <small>Изменить модели можно в разделах «Подключение» и «Сцена и оформление».</small>
             </details>
-            <div class="ew-error" hidden></div>
+            <div class="ew-error" role="alert" hidden></div>
             <button id="ew_go" class="ew-btn">Начать</button>
             <button id="ew_skip" class="ew-link">Настроить позже</button>
         </div>
@@ -181,7 +181,9 @@ export function showWelcome({ name = 'User', withName = true } = {}) {
         $('#ew-overlay').remove();
         $('body').append(html(name, withName));
         fillModels();
-        setTimeout(() => $(withName ? '#ew_name' : '#ew_key').trigger('focus'), 200);
+        // Avoid opening the soft keyboard over the setup actions on first load.
+        const target = globalThis.matchMedia?.('(pointer: coarse)').matches ? 'ew-title' : withName ? 'ew_name' : 'ew_key';
+        document.getElementById(target)?.focus({ preventScroll: true });
 
         $('#ew_skip').on('click', () => {
             $('#ew-overlay').remove();
@@ -196,7 +198,7 @@ export function showWelcome({ name = 'User', withName = true } = {}) {
             const image = String($('#ew_image').val() || '').trim();
             const $err = $('.ew-error');
             if (withName && !userName) { $err.text('Введи имя').prop('hidden', false); return; }
-            if (!key && !hasKey()) { $err.text('Нужен ключ NanoGPT (или «Пропустить»)').prop('hidden', false); return; }
+            if (!key && !hasKey()) { $err.text('Введи ключ NanoGPT или нажми «Настроить позже».').prop('hidden', false); return; }
             this.disabled = true;
             this.textContent = 'Подключаю…';
             try {

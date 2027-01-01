@@ -7,13 +7,14 @@ import { updateObjects, clearObjects } from './objects.js';
 import { ctx } from '../stage/helper.js';
 import { hashText } from '../memory/translate.js';
 import { chips } from '../game/status.js';
+import { actorLines, deliveries, explicitBeat } from './delivery.js';
+import { trimAttribution } from './attribution.js';
 import { cleanDirection, graphic } from './direction.js';
 
 const key = s => String(s ?? '').trim().toLowerCase();
 const tracker = /^\s*\[\s*🕐/u;
 const ooc = /^\s*(?:\(\(|[([]?(?:ooc|вне роли)\s*[:：)\]–—-])/iu;
 const colorKey = s => key(s).replace(/^#/, '');
-const actor = /<!--\s*actor\b([^<>]*?)-->/i;
 const valid = name => /^[\p{L}\p{M}\p{N} .’'_-]{1,48}$/u.test(name);
 const rendered = new WeakMap();
 const seen = new WeakMap();
@@ -96,9 +97,6 @@ function watchBeats(blocks, message, id) {
         observer.observe(target);
     }
 }
-const lines = text => String(text || '').replace(/([^\s])[^\S\n]*?(?=<!--\s*actor\b)/gi, '$1\n').split(/\r?\n|<br\s*\/?>/i)
-    .filter(s => s.replace(/<[^>]*>/g, '').trim() && !tracker.test(s));
-
 export function voiceIndex(table, source) {
     const names = new Map(), colors = new Map();
     function add(name, color) {
@@ -207,6 +205,56 @@ function badge(block, name, statuses, interactive) {
     block.append(header);
 }
 
+function deliveryBadge(block, fx, art) {
+    const [label, icon] = deliveries[fx];
+    const header = block.querySelector('.et-speaker');
+    header.setAttribute('aria-label', header.getAttribute('aria-label') + ', ' + label);
+    if (!art) {
+        header.append(' · ' + label);
+        return;
+    }
+    block.dataset.delivery = fx;
+    const mark = document.createElement('i');
+    mark.className = 'et-delivery-icon fa-solid fa-' + icon;
+    mark.title = label;
+    mark.setAttribute('aria-hidden', 'true');
+    header.append(mark);
+}
+
+// Work on a display clone. Keep the original text, nested formatting, history,
+// evidence, and translation anchors available when a view is rebuilt.
+function cropSpeech(node, { start, end }) {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let offset = 0;
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+        const length = t.length;
+        t.data = t.data.slice(Math.max(0, start - offset), Math.max(0, end - offset));
+        offset += length;
+    }
+}
+
+// Old marked dialogue must remain understandable if split bubbles are turned off.
+function plainSpeech(root, rows, parts, marks, nodes, signature) {
+    if (!marks.some(m => m?.name)) return;
+    const labels = new Map();
+    for (const [i, mark] of marks.entries()) {
+        if (!mark?.name) continue;
+        const row = rows[i];
+        const text = key(row.textContent);
+        const name = key(mark.name);
+        if (!mark.fx && (text.startsWith(name + ' ') || text.startsWith(name + ':'))) continue;
+        const copy = row.cloneNode(true);
+        const label = mark.name + (mark.fx ? ' (' + deliveries[mark.fx][0] + ')' : '') + ': ';
+        if (row.nodeType === 3) copy.insertData(0, label);
+        else copy.prepend(label);
+        labels.set(row, copy);
+    }
+    if (!labels.size) return;
+    const blocks = parts.flat().map(n => labels.get(n) || n);
+    root.replaceChildren(...blocks);
+    rendered.set(root, { signature, nodes, blocks });
+}
+
 function decorate(root, m, c, live) {
     const settings = c.extensionSettings?.elephant_stage || {};
     const source = String(m.mes || '');
@@ -217,8 +265,9 @@ function decorate(root, m, c, live) {
         root.closest('.mes').classList.remove('et-separated');
         return;
     }
-    const enabled = settings.separateVoices !== false && !m.is_user && !m.is_system && !m.extra?.elephantAbilityReceipt
+    const story = !m.is_user && !m.is_system && !m.extra?.elephantAbilityReceipt
         && !ooc.test(display.replace(/<!--[^]*?-->/g, '')) && !root.querySelector('textarea');
+    const enabled = story && settings.separateVoices !== false;
     const art = settings.effects !== false && settings.storyArt !== false;
     const snap = m.extra?.elephant_game;
     const raw = snap?.direction ?? m.extra?.etDirection;
@@ -230,7 +279,7 @@ function decorate(root, m, c, live) {
     const now = before && shownQuote(m, clue.now);
     const active = c.chatMetadata?.elephant_game?.active;
     const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
-    const signature = JSON.stringify([enabled, before, now, active, art, turn, hashText(display), direction, snap?.exposed, snap?.state?.turn]);
+    const signature = JSON.stringify([story, enabled, before, now, active, art, turn, hashText(display), direction, snap?.exposed, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
     if (intact && old.signature === signature && (!live || played.get(m)?.id === turn)) {
         if (old.beat && m === c.chat.at(-1) && root.classList.contains('et-animated') && !document.body.matches('.et-generating,.em-tr-veil')) {
@@ -243,7 +292,7 @@ function decorate(root, m, c, live) {
     rendered.delete(root);
     const mes = root.closest('.mes');
     mes.classList.remove('et-separated');
-    if (!enabled) return;
+    if (!story || (!enabled && !/<!--\s*actor\b/i.test(source))) return;
     const nodes = [...root.childNodes];
     const voices = voiceIndex(c.chatMetadata?.elephant_voices, source);
     const npcs = Object.values(snap?.state?.npcs || {});
@@ -253,16 +302,21 @@ function decorate(root, m, c, live) {
     const rows = parts.flat().filter(n => n.textContent.trim() && !tracker.test(n.textContent)
         && (n.nodeType === 3 || n.nodeName === 'P'));
     if (!rows.length) return;
-    const orig = lines(source), shown = lines(display);
+    const orig = actorLines(source);
+    const shown = display === source ? orig : actorLines(display);
     const match = rows.length === orig.length;
+    const marks = rows.map((_, i) => (match ? orig[i] : undefined) ?? (shown.length === rows.length ? shown[i] : undefined));
+    if (!enabled) return plainSpeech(root, rows, parts, marks, nodes, signature);
     const cast = direction?.cast.length === rows.length ? direction.cast : [];
     const aligned = match || cast.length > 0;
     const texts = rows.map(row => row.textContent);
     const exposed = art ? lieLine(texts, snap?.exposed?.hash === hashText(source) ? snap.exposed.proof : "") : -1;
-    const marked = texts.map((_, i) => ((shown.length === rows.length && shown[i].match(actor)) || (match && orig[i].match(actor)))?.[1]);
-    const actors = marked.map((name,i) => name?.trim() ?? cast[i]);
+    const marked = marks.map(m => m?.name);
+    const actors = marked.map((name,i) => name ?? cast[i]);
     const cues = art && speechCues(texts, actors);
-    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' } : art && chooseBeat(texts, direction, aligned, actors, cues);
+    if (art) marks.forEach((m, i) => { if (m?.fx) cues.set(i, m.fx); });
+    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' }
+        : art && explicitBeat(chooseBeat(texts, direction, aligned, actors, cues), marks);
     const words = beat && wordPlan(texts, beat, direction, cues);
     const blocks = [];
     const motion = art && !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -302,7 +356,13 @@ function decorate(root, m, c, live) {
             // only that exact prefix on a display clone, including after swipes.
             const prefix = name && row.nodeName === 'P' && row.textContent.match(/^\s*([^:：]{1,48})[:：]\s*/u);
             const duplicate = prefix && key(prefix[1]) === key(name) && row.textContent.length > prefix[0].length;
-            const prose = word || accent || duplicate ? row.cloneNode(true) : row;
+            const fx = marks[i]?.fx || (art && (cues.get(i) || (beat?.index === i && beat.fx)));
+            const range = name && !duplicate && !word && !direction?.objects?.length && exposed !== i
+                && row.nodeName === 'P' && !row.querySelector('a,button,iframe,code,input,img,video,audio,details,[lang]')
+                && trimAttribution(row.textContent, name, fx);
+            if (name && (marks[i]?.fx || (range && ['whisper','shout'].includes(fx)))) deliveryBadge(block, fx, art);
+            const prose = word || accent || duplicate || range ? row.cloneNode(true) : row;
+            if (range) cropSpeech(prose, range);
             if (duplicate) prose.normalize();
             if (duplicate && prose.firstChild?.nodeType === 3 && prose.firstChild.data.startsWith(prefix[0])) {
                 const label = document.createElement('span');

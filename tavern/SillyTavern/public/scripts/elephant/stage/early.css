@@ -14,10 +14,10 @@
     --et-safe-bottom: env(safe-area-inset-bottom, 0px);
     --et-glow: 0.2;
     --et-bd-dim: 0.55;
-    --et-header-h: 56px;
+    --et-header-h: 48px;
     --et-radius: 18px;
-    --et-text: rgba(240, 236, 250, 0.94);
-    --et-muted: rgba(220, 214, 235, 0.58);
+    --et-text: var(--et-surface-text, #e1e2e3);
+    --et-muted: var(--et-surface-muted, #a8acb1);
     --et-line: rgba(255, 255, 255, 0.075);
     --et-panel: linear-gradient(180deg, color-mix(in srgb, var(--et-bg-a) 55%, #100f16) 0, #100f16 240px);
     --et-ease: cubic-bezier(.2, .8, .2, 1);
@@ -47,12 +47,14 @@
         radial-gradient(60% 45% at 18% 12%, color-mix(in srgb, var(--et-accent) calc(var(--et-glow) * 100%), transparent), transparent 70%),
         radial-gradient(55% 40% at 88% 78%, color-mix(in srgb, var(--et-accent-2) calc(var(--et-glow) * 80%), transparent), transparent 70%),
         linear-gradient(170deg, var(--et-bg-a), var(--et-bg-b));
-    opacity: 0.9;
+    opacity: 0.32;
     animation: et-drift 38s ease-in-out infinite alternate;
     will-change: transform;
     backface-visibility: hidden;
 }
 
+body.et-shell #et-backdrop { background:#141619; }
+body.et-shell #et-fx { opacity:.62; }
 body:not(.et-shell) #et-backdrop .et-bd-gradient { opacity: 0.35; }
 
 @keyframes et-drift {
@@ -67,7 +69,7 @@ body:not(.et-shell) #et-backdrop .et-bd-gradient { opacity: 0.35; }
     height: 108%;
     object-fit: cover;
     opacity: 0;
-    filter: blur(3px) saturate(1.1);
+    filter: blur(3px) saturate(.72);
     transform: scale(1.04);
     transition: opacity 1.6s ease, transform 14s ease-out;
     will-change: opacity, transform;
@@ -210,8 +212,8 @@ body.et-shell #chat {
     background: transparent !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    padding: 10px 10px 18px;
-    gap: 10px;
+    padding: 8px 10px 12px;
+    gap: 7px;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     scroll-padding-bottom: 20px;
     -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 10px), transparent 100%);
@@ -234,11 +236,7 @@ body.et-shell #et-header {
     display: flex;
     align-items: center;
     gap: 4px;
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--et-bg-a) 92%, transparent), color-mix(in srgb, var(--et-bg-a) 70%, transparent));
-    backdrop-filter: blur(16px) saturate(1.2);
-    -webkit-backdrop-filter: blur(16px) saturate(1.2);
-    border-bottom: 1px solid var(--et-line);
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+    background: var(--et-surface-night);
 }
 
 .et-hb {
@@ -277,11 +275,11 @@ body.et-shell #et-header {
 
 .et-who:active { background: rgba(255, 255, 255, 0.05); }
 
-.et-ava-wrap { position: relative; flex: 0 0 auto; width: 38px; height: 38px; }
+.et-ava-wrap { position: relative; flex: 0 0 auto; width: 34px; height: 34px; }
 
 .et-ava {
-    width: 38px;
-    height: 38px;
+    width: 100%;
+    height: 100%;
     border-radius: 50%;
     object-fit: cover;
     display: block;
@@ -310,7 +308,7 @@ body.et-generating .et-ava-ring { animation: et-rotate 2.4s linear infinite; }
 .et-name {
     font-family: var(--et-interface-font);
     font-weight: 700;
-    font-size: 17px;
+    font-size: 16px;
     letter-spacing: 0.01em;
     white-space: nowrap;
     overflow: hidden;
@@ -366,7 +364,7 @@ body.et-shell.et-group-chat .mes .mesAvatarWrapper .avatar img {
 }
 
 body.et-shell .mes .mes_block {
-    padding: 10px 14px 12px !important;
+    padding: 7px 12px 8px !important;
     border-radius: var(--et-radius) var(--et-radius) var(--et-radius) 6px;
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025)), rgba(14, 13, 20, 0.62);
     border: 1px solid var(--et-line);
@@ -400,7 +398,7 @@ body.et-shell .mes .name_text {
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: color-mix(in srgb, var(--et-accent) 85%, white);
+    color: var(--et-surface-text);
     opacity: 0.9;
 }
 
@@ -419,21 +417,9 @@ body.et-shell .mes .mes_text {
 
 body.et-shell .mes .mes_text p { margin: 0.35em 0; }
 
-/* Dialogue takes the colour of the moment. */
-body.et-shell .mes:not([is_user="true"]) .mes_text q {
-    color: color-mix(in srgb, var(--et-accent) 72%, #fff3e6);
-    transition: color 1.2s ease;
-}
-
-body.et-shell .mes[is_user="true"] .mes_text p > em { color:#e0d9eb; }
-body.et-shell .mes[is_user="true"] .mes_text q {
-    color: #ffe1cc;
-}
-
-/* …unless the line carries its speaker's own colour (one colour per voice). */
-body.et-shell .mes .mes_text font[color] q,
-body.et-shell .mes .mes_text font[color] em,
-body.et-shell .mes .mes_text font[color] i { color: inherit; }
+/* Keep ordinary dialogue legible on every backdrop, including unsplit replies. */
+body.et-shell .mes:not(.et-separated) .mes_text :is(font[color], q) { color:var(--et-surface-text); }
+body.et-shell .mes:not(.et-separated) .mes_text p > em { color:#c6c8cb; }
 
 body.et-shell .mes .mes_buttons {
     gap: 2px;
@@ -519,24 +505,13 @@ body.et-shell .mes .mes_img {
 /* ------------------------------------------------------------- input bar */
 
 body.et-shell #form_sheld {
-    padding: 4px 8px calc(8px + var(--et-safe-bottom));
-    background: linear-gradient(to top, color-mix(in srgb, var(--et-bg-b) 85%, transparent), transparent);
+    padding: 3px 8px calc(5px + var(--et-safe-bottom));
+    background: linear-gradient(to top, #141619, transparent);
 }
 
 body.et-shell #send_form {
-    border-radius: 26px !important;
-    border: 1px solid var(--et-line) !important;
-    background: rgba(18, 17, 26, 0.82) !important;
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
-    padding: 2px 4px;
-    transition: border-color 0.3s, box-shadow 0.3s;
-}
-
-body.et-shell #send_form:focus-within {
-    border-color: color-mix(in srgb, var(--et-accent) 45%, transparent) !important;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 0 0 3px color-mix(in srgb, var(--et-accent) 14%, transparent);
+    padding: 0 3px;
+    transition: border-color .2s;
 }
 
 body.et-shell #send_form.no-connection { border-color: rgba(255, 120, 120, 0.4) !important; }
@@ -554,8 +529,8 @@ body.et-shell #send_textarea {
 /* No display here: SillyTavern shows/hides these buttons itself. */
 body.et-shell #leftSendForm > div,
 body.et-shell #rightSendForm > div {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     align-items: center;
     justify-content: center;
     place-items: center;
@@ -565,7 +540,7 @@ body.et-shell #rightSendForm > div {
 
 body.et-shell #send_but {
     background: var(--et-accent);
-    color: #16121f !important;
+    color: var(--et-on-action) !important;
     box-shadow: 0 4px 16px color-mix(in srgb, var(--et-accent) 45%, transparent);
     transition: background 1.2s, transform 0.15s;
 }
@@ -855,7 +830,7 @@ body.et-shell.et-drawer-open #et-header [data-et-act="hub"] { background: rgba(2
 .et-char-text small { font-size: 12.5px; color: var(--et-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .et-char-edit {
     flex: 0 0 auto;
-    width: 38px; height: 38px;
+    width: 34px; height: 34px;
     border-radius: 12px;
     border: 0;
     background: transparent;
@@ -895,17 +870,17 @@ body.et-shell .mes .et-cost { margin-top: 6px; font-size: 11px; color: var(--et-
     box-shadow: none;
     text-shadow: none;
 }
-.et-menu-sheet .et-sheet-body { padding: 0 20px 20px; }
+.et-menu-sheet .et-sheet-body { padding: 0 16px 12px; }
 .et-menu-sheet .et-grip::after { background: #83848a; height: 4px; }
 .et-menu-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--et-line); padding-bottom: 12px; margin-bottom: 16px; }
 .et-menu-heading h2 { margin: 0; font: 600 30px/1.2 var(--et-interface-font); color: var(--et-text); }
 .et-menu-heading button, .et-menu-sheet .et-char-edit { width: 44px; height: 44px; color: var(--et-muted); background: transparent; border: 0; }
 .et-menu-sheet :is(button, summary):focus-visible { outline: 2px solid var(--et-highlight); outline-offset: -2px; }
 .et-menu-sheet .et-hub-quick, .et-menu-sheet .et-tiles, .et-menu-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-.et-menu-sheet .et-hub-quick { gap: 8px; margin: 0 0 12px; }
+.et-menu-sheet .et-hub-quick { gap: 8px; margin: 0 0 8px; }
 .et-menu-sheet .et-tile { aspect-ratio: auto; min-height: 48px; border: 0; border-bottom: 1px solid var(--et-line); border-radius: 0; background: transparent; flex-direction: row; justify-content: flex-start; gap: 8px; padding: 8px 4px; font-size: 14px; font-weight: 500; text-align: start; overflow-wrap: anywhere; }
 .et-menu-sheet .et-tile i { width: 20px; text-align: center; font-size: 16px; filter: none; }
-.et-menu-sheet .et-tile[data-eg-tile] { grid-column: 1 / -1; background: var(--et-primary-fill); color: var(--et-surface-text); border-radius: 8px; padding: 12px 16px; min-height: 54px; font: 600 19px var(--et-interface-font); }
+.et-menu-sheet .et-tile[data-eg-tile] { grid-column: 1 / -1; }
 .et-menu-sheet .et-tile[data-eg-tile] i { color: inherit; margin-right: 4px; }
 .et-menu-sheet .et-pill, .et-menu-sheet .et-btn { min-height: 44px; padding: 8px; border: 1px solid var(--et-line); border-radius: 8px; background: var(--et-surface-raised); color: var(--et-text); font-weight: 500; }
 .et-menu-sheet .et-tile.et-attn { animation: none; box-shadow: inset 3px 0 #de996f; }
@@ -920,7 +895,8 @@ body.et-shell .mes .et-cost { margin-top: 6px; font-size: 11px; color: var(--et-
 .et-menu-sheet .et-scene-card { background: var(--et-surface-raised); border: 0; border-radius: 8px; }
 .et-menu-sheet .et-h { text-transform: none; letter-spacing: normal; font: 20px var(--et-interface-font); color: var(--et-text); }
 .et-menu-sheet .et-moods { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
-.et-menu-sheet .et-mood-btn { border-radius: 8px; background: transparent; }
+.et-menu-sheet .et-mood-btn { border-radius: 8px; background: transparent; min-height:44px; padding:7px 2px; gap:5px; }
+.et-menu-sheet .et-mood-btn::before { content:""; width:9px; height:9px; background:var(--m); border-radius:50%; }
 .et-menu-sheet .et-mood-btn.et-on { border: 2px solid var(--et-accent); background: var(--et-surface-selected); }
 .et-menu-sheet .et-mood-btn span { font-size: 13px; }
 @media (min-width: 640px) {

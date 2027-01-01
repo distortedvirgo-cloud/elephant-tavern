@@ -176,7 +176,7 @@ function renderAll() {
 /** One line for the hub: today · this chat · balance. */
 export function summaryHtml() {
     const d = dayData();
-    return `💰 Сегодня <b>${fmt(d.spent)}</b> · чат <b>${fmt(chatTotal())}</b>${Number.isFinite(lastBalance) ? ` · баланс ${fmt(lastBalance)}` : ''}`;
+    return `Сегодня <b>${fmt(d.spent)}</b> · чат <b>${fmt(chatTotal())}</b>${Number.isFinite(lastBalance) ? ` · баланс ${fmt(lastBalance)}` : ''}`;
 }
 
 function settingsHtml() {

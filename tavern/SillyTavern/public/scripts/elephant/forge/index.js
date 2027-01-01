@@ -214,9 +214,9 @@ function renderPersonaForm(prev = {}) {
     const ch = openCard();
     $('#ef-sheet .ef-body').html(`
         <h3 class="ef-title">Персона для «${escapeHtml(ch?.name || '')}»</h3>
-        <p class="ef-note">Кем ты будешь в этой истории? Модель прочитает карточку и придумает героя под её мир и первую сцену. Поле можно оставить пустым — тогда она выберет сама.</p>
-        <textarea id="ef_p_request" class="text_pole" rows="4" placeholder="Например: «парень, наёмник с тёмным прошлым, её старый знакомый» или «новенькая в команде, наивная, но упрямая»">${escapeHtml(prev.request || '')}</textarea>
-        <input id="ef_p_name" class="text_pole" type="text" maxlength="40" placeholder="Имя (необязательно)" value="${escapeHtml(prev.name || '')}">
+        <p class="ef-note">Кем ты будешь в этой истории? Оставь поле пустым, чтобы модель подобрала героя по карточке и первой сцене.</p>
+        <textarea id="ef_p_request" aria-label="Описание персоны" class="text_pole" rows="4" placeholder="Например, я недавно в команде и пытаюсь заслужить доверие.">${escapeHtml(prev.request || '')}</textarea>
+        <input id="ef_p_name" aria-label="Имя персоны" class="text_pole" type="text" maxlength="40" placeholder="Имя (необязательно)" value="${escapeHtml(prev.name || '')}">
         <label class="ef-check"><input type="checkbox" id="ef_p_avatar" ${prev.withAvatar === false ? '' : 'checked'}><span>Нарисовать аватар</span></label>
         <p class="ef-note">Персона сохраняется для этой карточки и текущего чата.</p>
         <div class="ef-model">Модель текста: <b>${escapeHtml(textModel() || 'не выбрана')}</b></div>
@@ -264,7 +264,7 @@ function renderPersonaPreview() {
             <div><h3>${escapeHtml(p.name)}</h3>${p.title ? `<span class="ef-chip">${escapeHtml(p.title)}</span>` : ''}
             <p>${escapeHtml(p.summary_ru)}</p></div>
         </div>
-        <label class="ef-lbl">Описание — можно поправить</label>
+        <label class="ef-lbl" for="ef_p_desc">Описание — можно поправить</label>
         <textarea id="ef_p_desc" class="text_pole" rows="9">${escapeHtml(p.description)}</textarea>
         <details class="ef-sec"><summary>Теги для картинок</summary><div class="ef-text">${escapeHtml(p.danbooru_tags)}</div></details>
         <button class="ef-btn" id="ef_p_save"><i class="fa-solid fa-check"></i> Сохранить и играть за ${escapeHtml(p.name)}</button>
@@ -330,9 +330,9 @@ function close() {
 function renderForm(prev = '') {
     $('#ef-sheet .ef-body').html(`
         <h3 class="ef-title">Новый персонаж</h3>
-        <p class="ef-note">Опиши, кого создать. Персонажей из аниме, игр, книг и фильмов модель знает — они останутся каноничными, а картинка подхватит их теги.</p>
-        <textarea id="ef_request" class="text_pole" rows="4" placeholder="Например: «Рем из Re:Zero, но она капитан пиратского корабля» или «оригинальная вампирша-библиотекарь в дождливом Лондоне 1890-х»">${escapeHtml(prev)}</textarea>
-        <textarea id="ef_scene" class="text_pole" rows="2" placeholder="С чего начать историю? (необязательно)"></textarea>
+        <p class="ef-note">Опиши своего героя или укажи имя персонажа и название произведения.</p>
+        <textarea id="ef_request" aria-label="Описание персонажа" class="text_pole" rows="4" placeholder="Например, библиотекарь из Лондона 1890-х. Ночью расследует исчезновения книг.">${escapeHtml(prev)}</textarea>
+        <textarea id="ef_scene" aria-label="Начало истории" class="text_pole" rows="2" placeholder="С чего начать историю? (необязательно)"></textarea>
         <label class="ef-check"><input type="checkbox" id="ef_avatar" checked><span>Нарисовать аватар (${escapeHtml(ctx().extensionSettings?.elephant_stage?.images?.model || 'anima/text-to-image')})</span></label>
         <div class="ef-model">Модель текста: <b>${escapeHtml(textModel() || 'не выбрана')}</b></div>
         <button class="ef-btn" id="ef_go"><i class="fa-solid fa-wand-magic-sparkles"></i> Создать</button>`);

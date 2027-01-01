@@ -142,12 +142,39 @@ function voicesOf(text) {
     return [color || null];
 }
 
+// Dash dialogue can follow a sentence or resume after an attribution.
+// Only match uncoloured speech within one actor's line. Keep all other
+// structure, number and markup checks in force.
+function dashEquivalent(before, after, voices, other) {
+    if (voices.some(Boolean) || other.some(Boolean)) return false;
+    const source = before.trim();
+    const target = after.trim();
+    if (voices.length === 1 && other.length === 0) {
+        return /^[^"“”«»]+[.!?…:]\s+["“«][^"“”«»]+["”»]$/u.test(source)
+            && /^[^"“”«»]+[.!?…:]\s+[—–]\s+\p{Lu}[^"“”«»]*$/u.test(target);
+    }
+    if (voices.length !== 2 || other.length > 1) return false;
+    // "Wait," she said. "Come back." → — Стой, — сказала она. — Вернись.
+    // A narrative lead-in must survive on the same actor line.
+    const interrupted = /^([^"“”«»]*)["“«][^"“”«»]+["”»]([^"“”«»]+)["“«][^"“”«»]+["”»]$/u.exec(source);
+    if (!interrupted || !/\p{L}/u.test(interrupted[2])) return false;
+    const speech = interrupted[1].trim()
+        ? /^[^"“”«»—–]+[.!?…:]\s+([—–«].*)$/u.exec(target)?.[1] : target;
+    if (!speech) return false;
+    const body = dash.test(speech) ? speech.slice(1).trim() : /^«([^«»]+)»[.!?…]?$/u.exec(speech)?.[1];
+    if (!body || /["“”«»]/.test(body)) return false;
+    const parts = body.split(/\s+[—–]\s+/u);
+    return parts.length === 3 && parts.every(s => /\p{L}/u.test(s))
+        && /[,!.?…]$/u.test(parts[0]) && /[,!.?…]$/u.test(parts[1]);
+}
+
 function sameVoice(original, translated) {
     const voices = voicesOf(original);
     const other = voicesOf(translated);
-    if (voices.length !== other.length || voices.some((voice, n) => voice !== other[n])) return false;
     const before = letters(original);
     const after = letters(translated);
+    const same = voices.length === other.length && voices.every((voice, n) => voice === other[n]);
+    if (!same && !dashEquivalent(before, after, voices, other)) return false;
     if (/\p{L}/u.test(before) !== /\p{L}/u.test(after)) return false;
     return consistentNumbers(before, after);
 }
