@@ -110,3 +110,21 @@ jobs:
           files: elephant-tavern-*.apk
           name: Elephant Tavern ${{ steps.v.outputs.name }}
           body_path: .github/release-notes/${{ github.ref_name }}.md
+
+  updates:
+    needs: apk
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'distortedvirgo-cloud/elephant-tavern'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: elephant-android-updates
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: elephant-tavern-0.1.${{ github.run_number }}-dev
+      - name: Publish verified main build for in-app updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-update.sh

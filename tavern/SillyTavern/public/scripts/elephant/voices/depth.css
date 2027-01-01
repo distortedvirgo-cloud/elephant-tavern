@@ -1,0 +1,32 @@
+/* Isolate only for the lifetime of the projection. No hit targets on the layer. */
+.et-depth-on {isolation:isolate}
+:is(#chat,.et-sample-scene) canvas.et-depth {
+    display:block;position:absolute;pointer-events:none;user-select:none;z-index:-1;
+    border-radius:14px;max-width:100%;max-height:100%;margin:0;padding:0;
+}
+#chat .et-separated .et-depth-on .et-focus {text-shadow:0 1px 3px #10071f,0 0 .45em var(--ink)}
+.et-word-samples {margin:0 0 12px;color:var(--et-surface-text);font-family:var(--et-interface-font)}
+.et-word-samples summary {
+    cursor:pointer; padding:12px 0; min-height:44px; color:var(--et-highlight);
+    font-size:15px; font-weight:550; touch-action:manipulation;
+}
+.et-sample-scene {margin:0 auto 10px;overflow:hidden;border-radius:16px;background:#120f1c}
+.et-sample-scene .et-sample {
+    display:block;position:relative;text-align:center;padding:35px 12px;margin:0;
+    background:radial-gradient(ellipse at 30% 0%, color-mix(in srgb,var(--beam) 22%,transparent),transparent 80%);
+    font:500 17px/1.6 var(--et-interface-font); color:#f8f2ff; overflow-wrap:anywhere; animation:none !important;
+}
+.et-sample-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(88px,100%),1fr));gap:5px}
+.et-sample-options button {
+    background:var(--et-surface-raised);color:var(--et-surface-text);border:0;
+    border-radius:10px;font:500 14px/1.3 var(--et-interface-font);cursor:pointer;min-height:44px;
+    padding:6px 3px;margin:0;touch-action:manipulation;white-space:normal;overflow-wrap:anywhere;
+}
+.et-sample-options button[aria-pressed="true"] {background:var(--et-action);color:var(--et-on-action)}
+.et-word-samples small {display:block;margin:10px 0;font-size:13px;line-height:1.4;color:#cbc5d8}
+@media(prefers-reduced-motion:reduce) { .et-depth {display:none!important} }
+
+@media(prefers-reduced-motion:no-preference) {
+    #chat .et-word-accent span.et-focus[role=button] {cursor:pointer; touch-action:manipulation}
+    #chat .et-word-accent span.et-focus[role=button]:focus-visible {outline:1px solid currentColor;outline-offset:3px;border-radius:4px}
+}

@@ -41,6 +41,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /**
  * Hosts the SillyTavern UI in a WebView pointed at the local server that
@@ -59,6 +60,8 @@ class MainActivity : Activity() {
     private lateinit var paths: AppPaths
     private lateinit var root: FrameLayout
     private lateinit var splash: SplashView
+    private lateinit var updates: AppUpdater
+    private var updateNonce: String? = null
     private var webView: WebView? = null
     private var loadedPort = 0
     private var pageReady = false
@@ -88,6 +91,9 @@ class MainActivity : Activity() {
         root.addView(splash, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         applyInsets()
+        updates = AppUpdater(this) {
+            if (pageReady) webView?.evaluateJavascript("window.dispatchEvent(new Event('et-update'))", null)
+        }
 
         WebView.setWebContentsDebuggingEnabled(true)
         askNotificationPermission()
@@ -125,16 +131,19 @@ class MainActivity : Activity() {
         super.onResume()
         foreground = true
         startPolling()
+        updates.resume()
     }
 
     override fun onPause() {
         foreground = false
+        updates.pause()
         polling = false
         super.onPause()
     }
 
     override fun onDestroy() {
         polling = false
+        updates.close()
         webView?.destroy()
         worker.quitSafely()
         super.onDestroy()
@@ -259,6 +268,7 @@ class MainActivity : Activity() {
     }
 
     private fun hideWeb() {
+        updateNonce = null
         webView?.let { root.removeView(it); it.destroy() }
         webView = null
         loadedPort = 0
@@ -267,6 +277,12 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- WebView
+
+    private fun isAppPage(url: String?): Boolean {
+        if (url == null || !url.startsWith("http://127.0.0.1:$loadedPort/")) return false
+        val path = Uri.parse(url).path
+        return path == "/" || path == "/index.html"
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun openWeb(port: Int) {
@@ -289,6 +305,10 @@ class MainActivity : Activity() {
         }
         wv.addJavascriptInterface(AppBridge(), "ElephantApp")
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                if (view === webView) updateNonce = null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 if (url.host == "127.0.0.1" || url.host == "localhost") return false
@@ -297,7 +317,21 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                if (view !== webView) return
                 pageReady = true
+                // addJavascriptInterface is visible in subframes too. Only the local, top-level
+                // app document receives the capability to initiate an update or open settings.
+                if (isAppPage(url) && isAppPage(view.url)) {
+                    val token = UUID.randomUUID().toString()
+                    updateNonce = token
+                    view.evaluateJavascript("""
+                        if (window === window.top && location.origin === 'http://127.0.0.1:$port' &&
+                            (location.pathname === '/' || location.pathname === '/index.html')) {
+                            window.__etUpdateNonce = '$token';
+                            window.dispatchEvent(new Event('et-update'));
+                        }
+                    """.trimIndent(), null)
+                }
                 view.evaluateJavascript(PAGE_SHIM, null)
                 pushInsetsToPage()
                 flushOpenRequest()
@@ -484,6 +518,20 @@ class MainActivity : Activity() {
 
     /** window.ElephantApp — native features for the ElephantStage UI. */
     inner class AppBridge {
+        @JavascriptInterface
+        fun updateState(): String = updates.state
+
+        @JavascriptInterface
+        fun updateAction(action: String?) {
+            if (action == null || action.length > 64) return
+            ui.post {
+                val token = updateNonce ?: return@post
+                if (pageReady && isAppPage(webView?.url) && action.startsWith("$token:")) {
+                    updates.action(action.substringAfter(':'))
+                }
+            }
+        }
+
         @JavascriptInterface
         fun info(): String {
             val bundle = try { TavernInstaller.bundleInfo(this@MainActivity) } catch (_: Exception) { null }

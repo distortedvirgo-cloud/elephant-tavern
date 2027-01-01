@@ -44,7 +44,7 @@ export function cleanDirection(raw, source) {
     const beat = ordinal(raw.beat);
     const artBeat = ordinal(raw.artBeat) || beat;
     const effect = typeof raw.fx === 'string' ? raw.fx.trim().toLowerCase() : '';
-    const fx = ['whisper','shout','signal','thought','reveal','fear','warm','cold','hypnosis','stammer','memory'].includes(effect) ? effect : '';
+    const fx = ['whisper','shout','signal','thought','reveal','fear','warm','cold','hypnosis','stammer','memory','chime'].includes(effect) ? effect : '';
     const art = typeof raw.art === 'string' && raw.art.length <= 1800 ? raw.art : '';
     const focus = typeof raw.focus === 'string' && raw.focus.length <= 48 && source.includes(raw.focus) ? raw.focus.trim() : '';
     const impact = ['glass','strike','venom','freeze','blackout'].includes(raw.impact) ? raw.impact : '';

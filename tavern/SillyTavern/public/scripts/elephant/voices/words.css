@@ -1,0 +1,99 @@
+/* Only a few words per turn. Hue and a soft edge remain after the
+   motion settles, including in history and with reduced motion. */
+#chat .mes.et-separated [data-beat=stammer] { --tone:#d6b7ff }
+#chat .mes.et-separated [data-beat=chime] { --tone:#ffce85 }
+span.et-focus[data-voice] {
+    --ink:#ffda99;
+    --lift:et-word-lift;
+    --speed:1.55s;
+    --step:38ms;
+}
+span.et-focus[data-voice=fear]     { --ink:#d7baff; --lift:et-word-tremble; --step:19ms }
+span.et-focus[data-voice=stammer]  { --ink:#ddbefa; --lift:et-word-stumble; --step:48ms }
+span.et-focus[data-voice=shout]    { --ink:#ffac98; --lift:et-word-strike; --speed:1.05s; --step:24ms }
+span.et-focus[data-voice=whisper]  { --ink:#b8d5fa; --lift:et-word-breath; --speed:1.85s }
+span.et-focus[data-voice=thought]  { --ink:#dcc3ff; --lift:et-word-float }
+span.et-focus[data-voice=hypnosis] { --ink:#e0b0ff; --lift:et-word-spiral; --speed:1.85s }
+span.et-focus[data-voice=chime]    { --ink:#ffda91; --lift:et-word-ring }
+span.et-focus[data-voice=signal]   { --ink:#91e4ff; --lift:et-word-tune; --step:18ms }
+span.et-focus[data-voice=cold]     { --ink:#aee4ff; --lift:et-word-frost }
+span.et-focus[data-voice=warm]     { --ink:#ffb9cf }
+span.et-focus[data-voice=memory]   { --ink:#ffd6ae; --lift:et-word-breath }
+
+#chat .mes.et-separated span.et-focus[data-voice], .et-live-beat span.et-focus[data-voice] {
+    color:var(--ink);
+    text-shadow:0 0 .58em color-mix(in srgb,var(--ink) 44%,transparent);
+    font-weight:600;
+    overflow-wrap:anywhere;
+    animation:none;
+}
+#chat .mes.et-separated span.et-focus[data-voice=whisper] {font-weight:500; font-style:italic}
+#chat .mes.et-separated span.et-focus[data-voice=shout] {font-weight:750}
+#chat .mes.et-separated span.et-focus[data-voice=signal] {text-shadow:1px 0 #f581ac7a,-1px 0 #56eaff7a}
+/* Don't shake or scale an entire paragraph when the voice is concentrated
+   on a word. Avoid the paragraph's secondary animation and doubled motion. */
+#chat .et-separated .et-live-beat.et-word-accent > p {animation:none}
+
+@media (prefers-reduced-motion:no-preference) {
+    #chat .mes.et-separated span.et-focus.et-word-live[data-voice],
+    .et-live-beat span.et-focus.et-word-live[data-voice] {
+        animation:et-word-sheen 1.65s ease-out;
+    }
+    span.et-focus.et-lettered {display:inline-block;max-width:100%}
+    #chat .mes.et-separated span.et-focus.et-word-live .et-glyph,
+    .et-live-beat span.et-focus.et-word-live .et-glyph {
+        display:inline-block;
+        vertical-align:baseline;
+        transform-origin:50% 70%;
+        animation:var(--lift) var(--speed) ease-in-out calc(var(--et-i) * var(--step)) both;
+    }
+}
+
+@keyframes et-word-sheen {
+    28% { color:#fff; text-shadow:0 0 .26em var(--ink),0 0 .86em var(--ink) }
+}
+@keyframes et-word-tremble {
+    7%,22%,38%,53%,69% { transform:perspective(5em) translate3d(-.055em,.065em,.12em) rotateZ(-5deg) }
+    14%,30%,45%,61% { transform:perspective(5em) translate3d(.05em,-.095em,.19em) rotateZ(5deg) }
+    77% { transform:translateY(-.04em) }
+}
+@keyframes et-word-stumble {
+    10%,32% { transform:perspective(5em) translate3d(-.085em,.055em,-.33em) rotateY(-27deg); opacity:.74 }
+    20%,45% { transform:perspective(5em) translate3d(.05em,-.055em,.22em) rotateY(8deg) }
+    67% { transform:translateX(-.04em) }
+}
+@keyframes et-word-strike {
+    from { transform:perspective(6em) translateZ(-.5em) rotateX(-34deg) }
+    19% { transform:perspective(6em) translate3d(0,-.12em,.89em) rotateX(10deg); text-shadow:0 .06em #bb4c53,0 .13em #8e374b,0 0 .7em #ff735b }
+    37%,60% { transform:translateY(.04em) }
+    47% { transform:perspective(6em) translateZ(.35em) rotateX(5deg) }
+}
+@keyframes et-word-breath {
+    0%,72% { opacity:.76; transform:perspective(6em) translate3d(.08em,0,-.35em) rotateY(-13deg) }
+    40% { transform:perspective(6em) translate3d(-.03em,-.11em,.1em) rotateY(7deg) }
+}
+@keyframes et-word-float {
+    25%,74% { transform:perspective(6em) translate3d(0,-.15em,.28em) rotateX(10deg) }
+    50% { transform:perspective(6em) translate3d(0,.075em,-.12em) }
+}
+@keyframes et-word-spiral {
+    18%,63% { transform:perspective(5em) translate3d(.035em,-.16em,.38em) rotateY(-28deg); text-shadow:0 .12em .22em #a859ff }
+    39%,82% { transform:perspective(5em) translate3d(-.04em,.12em,-.3em) rotateY(24deg); color:#c798ff }
+}
+@keyframes et-word-ring {
+    12%,42% { transform:perspective(5em) translateZ(.4em) rotateZ(-11deg); text-shadow:0 0 .4em #ffad37 }
+    26%,56% { transform:perspective(5em) translateZ(.18em) rotateZ(8deg) }
+    70% { transform:rotateZ(-4deg) }
+}
+@keyframes et-word-tune {
+    10%,48% { transform:translateX(.055em) skewX(-9deg); text-shadow:.11em 0 #ff6593,-.13em 0 #1fdffa }
+    17%,53% { transform:translateY(-.05em) skewX(8deg) }
+    24%,60% { transform:none }
+}
+@keyframes et-word-frost {
+    22% { transform:perspective(5em) translate3d(0,-.07em,.24em) rotateY(37deg); text-shadow:0 .07em #5baad5,0 .14em #366f99 }
+    50% { transform:perspective(5em) rotateY(-10deg); color:#eefeff }
+}
+@keyframes et-word-lift {
+    28% { transform:perspective(5em) translate3d(0,-.1em,.28em) rotateX(14deg) }
+}

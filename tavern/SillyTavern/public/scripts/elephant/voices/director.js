@@ -78,20 +78,24 @@ export function focusWords(block, phrase, fx, clue) {
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
     for (let node; (node = walker.nextNode());) {
         if (node.parentElement.closest('button,a,pre,code,script,style,textarea,.et-speaker,[aria-hidden=true]')) continue;
-        const i = node.data.indexOf(phrase);
+        let i = node.data.indexOf(phrase);
+        if (!clue) {
+            // “стой” in “простой” is not the spoken “стой” later on.
+            const letter = /[\p{Script=Latin}\p{Script=Cyrillic}\p{M}]/u;
+            while (i >= 0 && ((letter.test(phrase[0]) && letter.test(node.data[i - 1] || ''))
+                || (letter.test(phrase.at(-1)) && letter.test(node.data[i + phrase.length] || '')))) {
+                i = node.data.indexOf(phrase, i + 1);
+            }
+        }
         if (i < 0) continue;
         const mark = document.createElement(clue ? 'button' : 'span');
         mark.className = 'et-focus';
         mark.dataset.voice = fx;
         mark.textContent = phrase;
-        if (!clue && ['stammer','hypnosis','fear'].includes(fx) && phrase.length <= 24) {
-            mark.textContent = '';
-            for (const [i, char] of Array.from(phrase).entries()) {
-                const letter = document.createElement('span');
-                letter.textContent = char;
-                letter.style.animationDelay = (i * 43) + 'ms';
-                mark.append(letter);
-            }
+        if (!clue && block.closest('.et-sample-scene') === null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            mark.tabIndex = 0;
+            mark.setAttribute('role','button');
+            mark.title = 'Повторить эффект';
         }
         if (clue) {
             mark.type = 'button';
@@ -121,7 +125,7 @@ export function focusWords(block, phrase, fx, clue) {
         const target = node.splitText(i);
         target.splitText(phrase.length);
         target.replaceWith(mark);
-        return;
+        return mark;
     }
 }
 

@@ -1,6 +1,8 @@
 import { evidence, focusWords, priorLines, relation, shownQuote } from './director.js';
 import { lieLine } from './lie.js';
-import { chooseBeat } from './beats.js';
+import { chooseBeat, speechCues } from './beats.js';
+import { wordPlan, playWords } from './words.js';
+import { playDepth } from './depth.js';
 import { updateObjects, clearObjects } from './objects.js';
 import { ctx } from '../stage/helper.js';
 import { hashText } from '../memory/translate.js';
@@ -16,18 +18,32 @@ const valid = name => /^[\p{L}\p{M}\p{N} .’'_-]{1,48}$/u.test(name);
 const rendered = new WeakMap();
 const seen = new WeakMap();
 const played = new WeakMap();
+const streams = new WeakMap();
 const pendingFx = new Map();
 
 function clearVision() {
     document.querySelector('.et-vision')?.remove();
 }
 
+// Only once per visible line, including when a late tracker report rebuilds
+// the bubbles. A single main beat may also use the scene depth layer.
+function playedLine(block, message, id) {
+    const record = played.get(message);
+    return record?.id === id && (record.lines.size >= 3 || record.lines.has(block.dataset.etLine));
+}
+
 function lightBeat(block, message, id) {
-    if (played.get(message) === id || document.hidden || document.body.matches('.em-tr-veil,.et-generating')) return;
-    if (ctx().chat?.at(-1) !== message && !block.closest('.em-live-p')) return;
+    if (playedLine(block, message, id) || document.hidden || ctx().chat?.at(-1) !== message) return;
+    if (typeof id !== 'symbol' && document.body.matches('.em-tr-veil,.et-generating')) return;
+    if (played.get(message)?.id !== id) played.set(message, { id, lines:new Set(), main:false });
+    const record = played.get(message);
+    record.lines.add(block.dataset.etLine);
+    playWords(block);
     const effect = block.dataset.beat;
-    played.set(message, id);
+    if (!effect || record.main) return;
+    record.main = true;
     block.classList.add('et-live-beat');
+    playDepth(block, effect);
     if (!['blackout','wake'].includes(effect) || document.querySelector('.et-cue,.et-vision,dialog[open]')) return;
     // This vignette covers the visible story only. Never darken the controls,
     // hide selectable text, or pay to blur a whole chat history on the GPU.
@@ -42,26 +58,43 @@ function lightBeat(block, message, id) {
 
 function reveal(entries) {
     for (const item of entries) {
-        const block = item.target;
-        const info = pendingFx.get(block);
-        if (!info || (!item.isIntersecting && block.isConnected)) continue;
-        observer.unobserve(block);
-        pendingFx.delete(block);
-        if (!block.isConnected) continue;
+        const target = item.target;
+        const info = pendingFx.get(target);
+        if (!info || (!item.isIntersecting && target.isConnected)) continue;
+        observer.unobserve(target);
+        pendingFx.delete(target);
+        if (!target.isConnected) continue;
         if (info.art) {
-            block.classList.add('et-live-art');
+            target.classList.add('et-live-art');
             continue;
         }
-        lightBeat(block, info.message, info.id);
+        lightBeat(info.block, info.message, info.id);
     }
 }
 const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(reveal) : null;
 
-function watchBeat(block, message, id) {
-    if (played.get(message) === id) return;
-    if (!observer) { lightBeat(block, message, id); return; }
-    pendingFx.set(block, { message, id });
-    observer.observe(block);
+function watchBeats(blocks, message, id) {
+    // Translation displays finished paragraphs before the rest of the
+    // answer. Share one animation budget with the eventual full message.
+    const stream = blocks[0]?.closest('.em-tr-live');
+    if (stream) {
+        const c = ctx();
+        message = c.chat[Number(stream.closest('.mes').getAttribute('mesid'))];
+        if (!message || message !== c.chat.at(-1)) return;
+        if (!streams.has(stream)) streams.set(stream, Symbol());
+        id = streams.get(stream);
+    } else {
+        const prior = played.get(message);
+        if (typeof prior?.id === 'symbol') prior.id = id;
+    }
+    for (const block of blocks) {
+        if (!block.dataset.etLine || playedLine(block, message, id)) continue;
+        if (!observer) { lightBeat(block, message, id); continue; }
+        // A long paragraph may be on screen before the chosen word is.
+        const target = block.querySelector('.et-focus') || block;
+        pendingFx.set(target, { block, message, id });
+        observer.observe(target);
+    }
 }
 const lines = text => String(text || '').replace(/([^\s])[^\S\n]*?(?=<!--\s*actor\b)/gi, '$1\n').split(/\r?\n|<br\s*\/?>/i)
     .filter(s => s.replace(/<[^>]*>/g, '').trim() && !tracker.test(s));
@@ -199,9 +232,9 @@ function decorate(root, m, c, live) {
     const turn = hashText(source) + ':' + (m.swipe_id ?? 0);
     const signature = JSON.stringify([enabled, before, now, active, art, turn, hashText(display), direction, snap?.exposed, snap?.state?.turn]);
     const intact = old?.blocks.length && old.blocks.every(b => b.parentNode === root);
-    if (intact && old.signature === signature && !live) {
+    if (intact && old.signature === signature && (!live || played.get(m)?.id === turn)) {
         if (old.beat && m === c.chat.at(-1) && root.classList.contains('et-animated') && !document.body.matches('.et-generating,.em-tr-veil')) {
-            watchBeat(old.blocks[old.beat.index], m, turn);
+            watchBeats(old.blocks, m, turn);
         }
         return;
     }
@@ -227,7 +260,10 @@ function decorate(root, m, c, live) {
     const texts = rows.map(row => row.textContent);
     const exposed = art ? lieLine(texts, snap?.exposed?.hash === hashText(source) ? snap.exposed.proof : "") : -1;
     const marked = texts.map((_, i) => ((shown.length === rows.length && shown[i].match(actor)) || (match && orig[i].match(actor)))?.[1]);
-    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' } : art && chooseBeat(texts, direction, aligned, marked.map((name,i) => name?.trim() ?? cast[i]));
+    const actors = marked.map((name,i) => name?.trim() ?? cast[i]);
+    const cues = art && speechCues(texts, actors);
+    const beat = exposed >= 0 ? { index: exposed, fx: 'exposed' } : art && chooseBeat(texts, direction, aligned, actors, cues);
+    const words = beat && wordPlan(texts, beat, direction, cues);
     const blocks = [];
     const motion = art && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     const animate = motion && !document.querySelector('.et-cue') && live && seen.get(m) !== turn && c.chat.at(-1) === m;
@@ -261,9 +297,7 @@ function decorate(root, m, c, live) {
                 pulsed = true;
             }
             const word = !linked && now && row.textContent.includes(now) ? now : '';
-            const accent = beat && beat.index === i && exposed < 0 && (direction?.focus && row.textContent.includes(direction.focus)
-                ? direction.focus : ['cold','thought','fear','shout','stammer','hypnosis'].includes(beat.fx)
-                    && row.textContent.match(/([\p{L}-]{3,24})(?=[!…]|[»”"])/u)?.[1]);
+            const accent = words && !row.querySelector?.('button,iframe,input,video,audio,details') && words.get(i);
             // A plain "Name: …" would repeat the new speaker button. Hide
             // only that exact prefix on a display clone, including after swipes.
             const prefix = name && row.nodeName === 'P' && row.textContent.match(/^\s*([^:：]{1,48})[:：]\s*/u);
@@ -280,8 +314,9 @@ function decorate(root, m, c, live) {
                 label.append(first);
             }
             block.append(prose);
-            if (word || accent) focusWords(block, word || accent, word ? 'clue' : beat.fx, word && { before, earlier, message:m, raw:clue });
-            if (word) linked = true;
+            if (word) linked = !!focusWords(block, word, 'clue', { before, earlier, message:m, raw:clue });
+            else if (accent && focusWords(block, accent.phrase, accent.fx)) block.classList.add('et-word-accent');
+            if (accent || beat?.index === i) block.dataset.etLine = hashText(row.textContent.trim());
             blocks.push(block);
             fragment.append(block);
             i++;
@@ -324,7 +359,7 @@ function decorate(root, m, c, live) {
     root.replaceChildren(fragment);
     rendered.set(root, { signature, nodes, blocks, beat });
     if (motion && beat && (live || root.matches('.em-live-p') || (m === c.chat.at(-1) && !document.body.matches('.et-generating,.em-tr-veil')))) {
-        watchBeat(blocks[beat.index], m, turn);
+        watchBeats(blocks, m, turn);
     }
 }
 
@@ -413,6 +448,9 @@ export function initBubbles() {
         if (busy && !next) refresh((ctx().chat?.length || 1) - 1);
         busy = next;
     }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && ctx().chat?.length) refresh(ctx().chat.length - 1);
+    });
     c.eventSource.on(events.CHAT_CHANGED, () => {
         document.querySelector('.et-scene-art')?.remove();
         document.querySelector('.et-cue')?.remove();

@@ -15,6 +15,8 @@ import { MODULE, ctx, toast, log, listProfiles, helperProfileId, hasHelper, call
 import { Effects, AMBIENT_PRESETS } from './effects.js';
 import { MOODS, MOOD_IDS, heuristicScene, scenePrompt, parseSceneJson, ambientFor, describeScene } from './scene.js';
 import * as SND from './sound.js';
+import { mountUpdates } from './updates.js';
+import { bindReplay, mountSamples, stopDepth } from '../voices/depth.js';
 import { installReadingMode } from './reading.js';
 import { SIZES, loadModels, visualDna, personaLook, personaKey, buildPrompt, generateImage, attachToMessage } from './imagegen.js';
 
@@ -33,6 +35,7 @@ const DEFAULTS = {
     paceStyle: 'balanced',
     sceneObjects: true,
     storyArt: true,
+    wordDepth: true,
     intensity: 1,
     sound: true,
     soundVol: 0.6,
@@ -128,6 +131,7 @@ const effects = new Effects();
 let scene = heuristicScene('');
 let shellOn = false;
 let reading;
+let refreshUpdate;
 let imageBusy = null;
 const playedEvents = new Map(); // mesId -> Set(events) already shown during streaming
 let streamCursor = 0;
@@ -173,6 +177,11 @@ function buildShell() {
     $('body').append('<section class="et-sheet" id="et-sheet-stage"><div class="et-grip"></div><div class="et-sheet-body"></div></section>');
     $('body').append('<section class="et-sheet et-sheet-tall et-menu-sheet" id="et-sheet-chars"><div class="et-grip"></div><div class="et-sheet-body"></div></section>');
     $('body').append(buildAppSheet());
+    const app = document.getElementById('et-sheet-app');
+    if (app) {
+        refreshUpdate = mountUpdates(app.querySelector('.et-app-updates'), () => openSheet('app'));
+        bindSettings($(app));
+    }
 
     $(document).on('click', '[data-et-act]', onAction);
     $('#et-scrim').on('click', closeSheets);
@@ -213,6 +222,7 @@ function buildHub() {
             <div class="et-grip"></div>
             <div class="et-sheet-body">
                 ${menuHeading('Таверна')}
+                <button type="button" class="et-up-link" hidden><i class="fa-solid fa-arrow-down" aria-hidden="true"></i><span></span></button>
                 <div class="et-hub-quick">
                     <button class="et-pill" data-et-act="newchat"><i class="fa-solid fa-plus"></i> Новый чат</button>
                     <button class="et-pill" data-et-act="chatlist"><i class="fa-solid fa-clock-rotate-left"></i> Чаты</button>
@@ -275,7 +285,7 @@ function buildAppSheet() {
             <div class="et-grip"></div>
             <div class="et-sheet-body">
                 ${menuHeading('Приложение')}
-                <div class="et-app-info"></div>
+                <div class="et-app-updates"></div>
                 <div class="et-list">
                     <button class="et-li" data-et-act="backup"><i class="fa-solid fa-box-archive"></i><span>Сохранить бэкап<small>Персонажи, чаты, настройки и ключи — одним zip</small></span></button>
                     <button class="et-li" data-et-act="restore"><i class="fa-solid fa-upload"></i><span>Восстановить из бэкапа<small>Подходит и zip папки data от SillyTavern с ПК</small></span></button>
@@ -283,6 +293,7 @@ function buildAppSheet() {
                     <button class="et-li" data-et-act="restart"><i class="fa-solid fa-power-off"></i><span>Перезапустить сервер</span></button>
                     <button class="et-li" data-et-act="log"><i class="fa-solid fa-terminal"></i><span>Лог сервера</span></button>
                 </div>
+                <div class="et-app-info"></div>
                 <pre class="et-log" hidden></pre>
             </div>
         </section>`;
@@ -571,6 +582,8 @@ function renderSceneSheet() {
 }
 
 function renderAppSheet() {
+    refreshUpdate?.();
+    document.querySelector('#et-sheet-app .et-sheet-body').scrollTop = 0;
     try {
         const info = JSON.parse(globalThis.ElephantApp.info());
         $('#et-sheet-app .et-app-info').html(
@@ -1017,6 +1030,7 @@ async function openStageSettings(section) {
 }
 
 function bindSettings($root) {
+    mountSamples($root[0].querySelector('.et-word-samples'), S);
     $root.on('input change', '[data-et-key]', function () {
         const key = this.dataset.etKey;
         let v;
@@ -1157,6 +1171,7 @@ function onSettingChanged(key) {
         reading?.dispose();
         reading = s.readingMode ? installReadingMode() : null;
     }
+    if (['effects','separateVoices','storyArt','wordDepth'].includes(key)) stopDepth();
     if (['effects','separateVoices','storyArt','sceneObjects'].includes(key)) {
         globalThis.ElephantCore?.voices?.updatePrompt?.();
         globalThis.ElephantCore?.voices?.refresh?.();
@@ -1252,9 +1267,15 @@ export async function init() {
         const html = await fetch(new URL('./settings.html', import.meta.url)).then(r => r.text());
         const $panel = $(`<div id="elephant_stage_settings" class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>🎭 Elephant Stage</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content et-desktop-settings">${html}</div></div>`);
         $('#extensions_settings2').append($panel);
+        if (inApp()) {
+            const app = document.createElement('div');
+            $panel.find('.et-settings').prepend(app);
+            mountUpdates(app);
+        }
         bindSettings($panel);
         refreshSettings($panel);
     }
+    bindReplay(document.getElementById('chat'));
     effects.setEnabled(S().effects);
     SND.init();
     SND.configure({ on: S().sound, vol: S().soundVol, amb: S().soundAmbient });
@@ -1265,6 +1286,9 @@ export async function init() {
 
     const ev = c.eventSource;
     const et = c.eventTypes ?? c.event_types;
+    for (const type of [et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_EDITED, et.MESSAGE_DELETED, et.GENERATION_STARTED]) {
+        if (type) ev.on(type, stopDepth);
+    }
     ev.on(et.CHAT_CHANGED, () => onChatChanged());
     ev.on(et.MESSAGE_RECEIVED, (id, type) => {
         if (type === 'impersonate' || type === 'extension') return;

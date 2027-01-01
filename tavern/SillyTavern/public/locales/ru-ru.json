@@ -764,7 +764,7 @@
     "Do you really wish to create a new OpenRouter key? Your existing key will not be deleted.": "Вы действительно хотите создать новый ключ OpenRouter? Ваш существующий ключ не будет удален.",
     "No persona description": "[Нет описания]",
     "Not connected to API!": "Нет соединения с API!",
-    "Type a message, or /? for help": "Введите сообщение, или /? для получения справки",
+    "Type a message, or /? for help": "Сообщение…",
     "Welcome to SillyTavern!": "Добро пожаловать в SillyTavern!",
     "Won't be shared with the character card on export.": "Не попадут в карточку персонажа при экспорте.",
     "Persona Name:": "Имя персоны:",
